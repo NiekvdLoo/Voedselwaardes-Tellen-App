@@ -371,6 +371,16 @@
 
   document.addEventListener("click", async (ev) => {
     const t = ev.target;
+    if (t.id === "deelToon" || t.id === "deelNieuw") {
+      if (t.id === "deelNieuw" && t.dataset.zeker !== "1") { t.dataset.zeker = "1"; t.textContent = "Oude sleutel werkt dan niet meer. Tik nogmaals"; return; }
+      try {
+        const d = await api(t.id === "deelNieuw" ? "api/deel_info/nieuw" : "api/deel_info", t.id === "deelNieuw" ? { method: "POST" } : {});
+        $("deelSleutel").value = d.sleutel;
+        $("deelSleutel").select();
+        if (t.id === "deelNieuw") { t.dataset.zeker = ""; t.textContent = "Nieuwe sleutel maken"; toast("Nieuwe sleutel gemaakt; pas hem aan in HTTP Shortcuts"); }
+      } catch (e) { toast(e.message); }
+      return;
+    }
     if (t.id === "tabB") { toonTab("bonnen"); return; }
     if (t.id === "tabP") { toonTab("producten"); return; }
     if (t.id === "nieuwM" || t.id === "snM") { openMaaltijd(); return; }

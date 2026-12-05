@@ -14,6 +14,7 @@
 - Hele app in de stijl van het dashboard; nachtmodus volgt `input_boolean.dashboard_nachtmodus`.
 - Foto's en bonnen blijven altijd 30 dagen bewaard (ook na verwerking), daarna worden ze verwijderd.
 - Verwijderen: losse regels (knop in de editor) en hele bonnen of maaltijden (knop onder de bon), met twee keer tikken ter bevestiging. Het productgeheugen blijft bewaard.
+- **Bon delen vanaf je telefoon**: nieuwe ingang `/deel` op poort 8100 (bijv. via HTTP Shortcuts in het deelmenu), alleen met de deel-sleutel. De rest van de app is alleen via Home Assistant bereikbaar; via de poort geeft alles behalve `/deel` een 403.
 - Database-migratie naar schema 2 gebeurt automatisch bij de eerste start, met vooraf een kopie `bonnen_voor_schema2.db` in `/data`.
 
 ## 0.3.3

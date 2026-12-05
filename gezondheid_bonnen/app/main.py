@@ -1,13 +1,15 @@
 """FastAPI backend en statische UI voor Bonnen en voeding (met productgeheugen)."""
+import hmac
 import json
 import os
+import secrets
 import shutil
 import uuid
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -21,7 +23,80 @@ from .voeding import zoek_off
 VERSIE = "0.4.0"
 app = FastAPI(title="Bonnen en voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
+INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
+ALLE_IPS = os.environ.get("BONNEN_ALLE_IPS", "") == "1"  # alleen voor lokaal testen
+DEEL_MAX_MB = 25
 NACHTMODUS_ENTITY = os.environ.get("BONNEN_NACHTMODUS", "input_boolean.dashboard_nachtmodus")
+
+
+@app.middleware("http")
+async def alleen_ingress(request: Request, call_next):
+    """De app zelf is alleen bereikbaar via Home Assistant (ingress, met je HA-login).
+    Via de losse poort (8100) werkt uitsluitend /deel, en dat vraagt de deel-sleutel."""
+    ip = request.client.host if request.client else ""
+    if not ALLE_IPS and ip != INGRESS_IP and request.url.path != "/deel":
+        return PlainTextResponse("Niet toegestaan", status_code=403)
+    return await call_next(request)
+
+
+def deel_sleutel(nieuw: bool = False) -> str:
+    s = get_instelling("deel_sleutel", "")
+    if nieuw or not s:
+        s = secrets.token_urlsafe(24)
+        set_instelling("deel_sleutel", s)
+    return s
+
+
+@app.post("/deel")
+async def deel(request: Request, sleutel: str = Query(default=""), soort: str = Query(default="digitaal")) -> PlainTextResponse:
+    """Bon delen vanaf de telefoon (bijv. HTTP Shortcuts via het deelmenu). Sleutel in header of ?sleutel=."""
+    gegeven = request.headers.get("x-deel-sleutel", "") or sleutel
+    if not gegeven or not hmac.compare_digest(gegeven, deel_sleutel()):
+        return PlainTextResponse("Onjuiste deel-sleutel", status_code=401)
+    form = await request.form()
+    bestanden = [v for _, v in form.multi_items() if hasattr(v, "filename") and hasattr(v, "read")]
+    if not bestanden:
+        return PlainTextResponse("Geen bestand ontvangen", status_code=400)
+    os.makedirs(UPLOADS_DIR, exist_ok=True)
+    n = 0
+    for b in bestanden:
+        data = await b.read()
+        if len(data) > DEEL_MAX_MB * 1024 * 1024:
+            return PlainTextResponse(f"Bestand te groot (max {DEEL_MAX_MB} MB)", status_code=413)
+        ext = os.path.splitext(b.filename or "")[1].lower()
+        ct = (getattr(b, "content_type", "") or "").lower()
+        if ext not in (".pdf", ".png", ".jpg", ".jpeg"):
+            ext = {"application/pdf": ".pdf", "image/png": ".png", "image/jpeg": ".jpg", "image/jpg": ".jpg"}.get(ct, "")
+        if not ext:
+            return PlainTextResponse("Alleen PDF, PNG of JPG", status_code=400)
+        if ext != ".pdf" and data[:4] not in (b"\x89PNG",) and data[:3] != b"\xff\xd8\xff":
+            return PlainTextResponse("Bestand is geen geldige afbeelding", status_code=400)
+        if ext == ".pdf" and not data.startswith(b"%PDF"):
+            return PlainTextResponse("Bestand is geen geldige PDF", status_code=400)
+        doel = os.path.join(UPLOADS_DIR, f"{uuid.uuid4().hex}{ext}")
+        with open(doel, "wb") as f:
+            f.write(data)
+        bon_soort = "foto_bon" if (soort == "foto_bon" and ext != ".pdf") else "digitaal"
+        with get_conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO bonnen (bron, soort, status, upload_pad) VALUES (?, ?, 'wachtrij', ?)",
+                ("gedeeld vanaf telefoon", bon_soort, doel),
+            )
+            bon_id = cur.lastrowid
+        voeg_toe_aan_wachtrij(bon_id)
+        n += 1
+    trigger_push()
+    return PlainTextResponse(f"Bon ontvangen ({n}), wordt verwerkt")
+
+
+@app.get("/api/deel_info")
+def api_deel_info() -> Dict[str, Any]:
+    return {"sleutel": deel_sleutel(), "poort": 8100, "pad": "/deel"}
+
+
+@app.post("/api/deel_info/nieuw")
+def api_deel_nieuw() -> Dict[str, Any]:
+    return {"sleutel": deel_sleutel(nieuw=True), "poort": 8100, "pad": "/deel"}
 
 
 @app.on_event("startup")

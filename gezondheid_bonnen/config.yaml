@@ -12,6 +12,10 @@ ingress: true
 ingress_port: 8099
 ingress_panel: true
 homeassistant_api: true
+ports:
+  8099/tcp: 8100
+ports_description:
+  8099/tcp: "Alleen /deel: bon delen vanaf je telefoon (met deel-sleutel)"
 panel_icon: "mdi:receipt-text"
 panel_title: "Bonnen en voeding"
 map:

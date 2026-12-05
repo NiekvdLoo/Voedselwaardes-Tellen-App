@@ -75,6 +75,18 @@
 
   <div class="onder">
     <div class="kop" id="kop"></div>
+    <details class="acc" id="deelAcc">
+      <summary>Bon delen vanaf je telefoon</summary>
+      <div class="sub" style="padding-bottom:6px">Met de app <b>HTTP Shortcuts</b> deel je een bon (afbeelding of PDF) direct vanuit de Jumbo-, AH- of Lidl-app naar deze app. Dat werkt thuis en onderweg via Tailscale.</div>
+      <div class="fg">
+        <label class="full">Adres<input readonly value="http://&lt;Tailscale-IP van je NUC&gt;:8100/deel"></label>
+        <label class="full">Header <code>X-Deel-Sleutel</code><input id="deelSleutel" readonly value="••••••••••••"></label>
+      </div>
+      <div class="acts" style="margin-bottom:16px">
+        <button class="btn sec2 klein" id="deelToon">Toon sleutel</button>
+        <button class="btn sec2 klein" id="deelNieuw">Nieuwe sleutel maken</button>
+      </div>
+    </details>
   </div>
  </section>
 
