@@ -13,6 +13,7 @@
 - **Filter per dag**: weekstrook met kcal per dag, en per dag wat er meetelt.
 - Hele app in de stijl van het dashboard; nachtmodus volgt `input_boolean.dashboard_nachtmodus`.
 - Foto's en bonnen blijven altijd 30 dagen bewaard (ook na verwerking), daarna worden ze verwijderd.
+- Verwijderen: losse regels (knop in de editor) en hele bonnen of maaltijden (knop onder de bon), met twee keer tikken ter bevestiging. Het productgeheugen blijft bewaard.
 - Database-migratie naar schema 2 gebeurt automatisch bij de eerste start, met vooraf een kopie `bonnen_voor_schema2.db` in `/data`.
 
 ## 0.3.3

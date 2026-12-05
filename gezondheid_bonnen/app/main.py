@@ -210,6 +210,23 @@ def api_delete_bon(bon_id: int) -> Dict[str, Any]:
     return {"ok": True}
 
 
+@app.delete("/api/regel/{regel_id}")
+def api_delete_regel(regel_id: int) -> Dict[str, Any]:
+    """Eén regel (product van een bon of onderdeel van een maaltijd) verwijderen. Het productgeheugen blijft."""
+    with get_conn() as conn:
+        r = conn.execute("SELECT bon_id FROM regels WHERE id = ?", (regel_id,)).fetchone()
+        if not r:
+            raise HTTPException(status_code=404, detail="Regel niet gevonden")
+        conn.execute("DELETE FROM regels WHERE id = ?", (regel_id,))
+        over = conn.execute("SELECT COUNT(*) AS n FROM regels WHERE bon_id = ?", (r["bon_id"],)).fetchone()["n"]
+        b = conn.execute("SELECT soort FROM bonnen WHERE id = ?", (r["bon_id"],)).fetchone()
+        bon_weg = bool(b and b["soort"] == "maaltijd" and over == 0)
+        if bon_weg:
+            conn.execute("DELETE FROM bonnen WHERE id = ?", (r["bon_id"],))
+    trigger_push()
+    return {"ok": True, "bon_verwijderd": bon_weg}
+
+
 @app.post("/api/bon/{bon_id}/herverwerk")
 def api_herverwerk_bon(bon_id: int) -> Dict[str, Any]:
     with get_conn() as conn:

@@ -227,7 +227,7 @@
         return `<article class="bon"><div class="bh"><b>${esc(b.winkel || "Nieuwe invoer")}</b><span class="tag">${esc(b.bron)}</span><span class="tag w">${lbl}</span></div></article>`;
       }
       if (b.status === "fout") {
-        return `<article class="bon"><div class="bh"><b>${esc(b.winkel || "Fout bij verwerken")}</b><span class="tag w" style="white-space:normal">${esc(b.fout)}</span>${b.heeft_upload ? `<button class="btn sec2 klein" data-hv="${b.id}" style="margin-left:auto">Opnieuw verwerken</button>` : ""}</div></article>`;
+        return `<article class="bon"><div class="bh"><b>${esc(b.winkel || "Fout bij verwerken")}</b><span class="tag w" style="white-space:normal">${esc(b.fout)}</span>${b.heeft_upload ? `<button class="btn sec2 klein" data-hv="${b.id}" style="margin-left:auto">Opnieuw verwerken</button>` : ""}<button class="btn sec2 klein" data-bw="${b.id}" style="color:var(--or)${b.heeft_upload ? "" : ";margin-left:auto"}">Verwijderen</button></div></article>`;
       }
       const rs = b.regels || [];
       const isO = state.openBonnen.has(b.id) || !!state.q || state.onzeker || state.nakijken;
@@ -260,9 +260,10 @@
             <td class="n hide-s">${nf(totMacro(r, "eiwit"))} / ${nf(totMacro(r, "kh"))} / ${nf(totMacro(r, "vet"))}</td>
             <td class="n">${r.hand_toegevoegd ? "portie " : ""}${nf(r.effectief_deel_pct)} %</td>
           </tr>`).join("")}</tbody></table>` : ""}
-        ${isO && (b.heeft_upload || (b.soort === "maaltijd" && rs.length)) ? `<div class="bon-act">
+        ${isO ? `<div class="bon-act">
           ${b.soort === "maaltijd" && rs.length ? `<button class="btn sec2 klein" data-sj="${b.id}">Opslaan als vaste maaltijd</button>` : ""}
-          ${b.heeft_upload ? `<button class="btn sec2 klein" data-hv="${b.id}">Opnieuw verwerken</button>` : ""}</div>` : ""}
+          ${b.heeft_upload ? `<button class="btn sec2 klein" data-hv="${b.id}">Opnieuw verwerken</button>` : ""}
+          <button class="btn sec2 klein" data-bw="${b.id}" style="color:var(--or)">${b.soort === "maaltijd" ? "Maaltijd" : "Bon"} verwijderen</button></div>` : ""}
       </article>`;
     }).join("");
   }
@@ -323,6 +324,7 @@
         <button class="btn" id="opsl">Opslaan</button>
         <button class="btn sec2" id="off">Zoek in OFF</button>
         <button class="btn sec2" id="uit">${r.uit ? "Toch meetellen" : "Niet voor mij"}</button>
+        <button class="btn sec2" id="weg" style="color:var(--or)">Verwijderen</button>
       </div>`;
     updateEditorResultaat(r);
   }
@@ -427,6 +429,16 @@
       } catch (e) { toast(e.message); }
       return;
     }
+    if (t.dataset.bw) {
+      // twee keer tikken in plaats van een browserdialoog
+      if (t.dataset.zeker !== "1") { t.dataset.zeker = "1"; t.textContent = "Zeker? Tik nogmaals"; setTimeout(() => { if (t.isConnected) { t.dataset.zeker = ""; renderLijst(); } }, 4000); return; }
+      try {
+        await api(`api/bon/${Number(t.dataset.bw)}`, { method: "DELETE" });
+        toast("Verwijderd, telt niet meer mee");
+        await laadAlles();
+      } catch (e) { toast(e.message); }
+      return;
+    }
     if (t.dataset.hv) {
       try {
         await api(`api/bon/${Number(t.dataset.hv)}/herverwerk`, { method: "POST" });
@@ -490,6 +502,12 @@
         body: JSON.stringify(body),
       });
       toast($("f_leer").checked ? "Opgeslagen en onthouden" : "Opgeslagen");
+      await laadAlles();
+    } else if (t.id === "weg") {
+      if (t.dataset.zeker !== "1") { t.dataset.zeker = "1"; t.textContent = "Zeker? Tik nogmaals"; setTimeout(() => { if (t.isConnected) { t.dataset.zeker = ""; t.textContent = "Verwijderen"; } }, 4000); return; }
+      await api(`api/regel/${r.id}`, { method: "DELETE" });
+      state.selRegelId = null;
+      toast("Verwijderd, telt niet meer mee");
       await laadAlles();
     } else if (t.id === "fzJa" || t.id === "fzNee") {
       await api(`api/regel/${r.id}/bevestig_product`, {
