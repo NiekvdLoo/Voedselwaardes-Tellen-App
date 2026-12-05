@@ -21,6 +21,7 @@ from rapidfuzz import fuzz
 
 from .db import get_conn, norm_naam, ruim_uploads_op
 from .duur import STUK_GEWICHT
+from . import geheugen
 from .voeding import _off_macro, zoek_voeding
 
 OLLAMA_URL = os.environ.get("BONNEN_OLLAMA", "http://76e18fb5-ollama:11434")
@@ -33,6 +34,7 @@ PROMPT = """Je krijgt een Nederlandse kassabon (tekst). Haal ALLE artikelregels 
 {"winkel": "...", "datum": "JJJJ-MM-DD of leeg", "totaal": 12.34,
  "regels": [{"omschrijving": "zoals op de bon", "naam_voluit": "productnaam voluit in normaal Nederlands",
              "generiek": "algemene Nederlandse productnaam zoals NEVO (zonder merk/winkel/afkorting)",
+             "merk": "merknaam, of Huismerk, of leeg", "subcategorie": "bijv. Melk, Kaas, Pasta, Chips",
              "aantal": 1, "eenheid": "g|ml|st", "inhoud": null, "gewicht_schatting_g": 250,
              "bedrag": 1.23, "voeding": true}]}
 Regels:
@@ -351,6 +353,7 @@ def _ollama_chat(
     ctx: int = 8192,
     keep_alive: Any = 0,
     num_predict: Optional[int] = None,
+    timeout: int = 900,
 ) -> Dict[str, Any]:
     url = OLLAMA_URL.rstrip("/") + "/api/chat"
     bericht: Dict[str, Any] = {"role": "user", "content": prompt}
@@ -374,7 +377,7 @@ def _ollama_chat(
     for poging in range(2):
         req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=900) as r:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
                 data = json.loads(r.read().decode("utf-8"))
                 return json.loads(data["message"]["content"])
         except urllib.error.HTTPError as e:
@@ -517,6 +520,46 @@ def bepaal_gewicht(
     return round(TYPISCH_GEWICHT.get(categorie, 250) * aantal, 1), True
 
 
+def _basis_categorie(p: Dict[str, Any]) -> str:
+    if p.get("niveau") == "basis":
+        return p.get("categorie") or "Droog"
+    b = geheugen.product(p.get("basis_id"))
+    return (b or p).get("categorie") or "Droog"
+
+
+def _regel_uit_geheugen(
+    p: Dict[str, Any], g: Dict[str, Any], winkel: str, prijs: float, herkomst: str, reden_fuzzy: str = ""
+) -> Dict[str, Any]:
+    """Bekend product: waarden uit het geheugen, aantal uit de bon of via de eenheidsprijs."""
+    aantal = int(_getal(g.get("aantal")) or 0)
+    if aantal <= 0:
+        ref = geheugen.eenheidsprijs(p["id"], winkel)
+        aantal = int(round(prijs / ref)) if ref and prijs > 0 else 1
+        aantal = max(1, min(50, aantal))
+    categorie = _basis_categorie(p)
+    gewicht_g = float(p.get("gewicht_g") or 0) * aantal
+    geschat = False
+    if gewicht_g <= 0:
+        naam = str(g.get("naam_voluit") or p["naam"])
+        gewicht_g, geschat = bepaal_gewicht(naam, str(g.get("generiek") or ""), aantal,
+                                            str(g.get("eenheid") or "").lower(), _getal(g.get("inhoud")),
+                                            _getal(g.get("gewicht_schatting_g")), categorie)
+    zeker = geheugen.BRON_RANG.get(p.get("bron") or "", 0) >= geheugen.BRON_RANG["nevo"]
+    status, reden = "ok", ""
+    if herkomst == "geheugen_fuzzy":
+        status, reden = "gok", reden_fuzzy
+    elif not zeker:
+        status, reden = "gok", "AI-schatting (NUC), nog niet bevestigd"
+    elif geschat:
+        status, reden = "gok", "gewicht geschat"
+    return {
+        "product_id": p["id"], "naam": p["naam"], "aantal": aantal, "gewicht_g": round(gewicht_g, 1),
+        "categorie": categorie, "macro": {k: float(p.get(k) or 0) for k in geheugen.MACRO_KEYS},
+        "voedingsbron": geheugen.BRON_LABEL.get(p.get("bron") or "", "geheugen"), "status": status,
+        "reden": reden, "ean": p.get("ean") or "", "herkomst": herkomst,
+    }
+
+
 def _sla_bonregels_op(
     bon_id: int,
     winkel: str,
@@ -529,14 +572,19 @@ def _sla_bonregels_op(
     extra_reden: str = "",
     extra_json: str = "",
 ) -> None:
+    """Eerst het productgeheugen (exact, dan bijna gelijk); alleen onbekende regels via NEVO/OFF + leren."""
     opgeslagen: List[Tuple[Any, ...]] = []
+    aankopen: List[Tuple[int, float]] = []
     for g in regels_raw:
         omschr = str(g.get("omschrijving") or "").strip()
         naam_voluit = str(g.get("naam_voluit") or omschr).strip()
         generiek = str(g.get("generiek") or "").strip()
         gecombineerd = f"{omschr} {naam_voluit} {generiek}"
         prijs = _getal(g.get("bedrag")) or 0.0
-        if not bool(g.get("voeding", True)) or NONFOOD.search(gecombineerd) or prijs < 0:
+        if prijs < 0 or geheugen.is_nonfood(winkel, omschr or naam_voluit):
+            continue
+        if not bool(g.get("voeding", True)) or NONFOOD.search(gecombineerd):
+            geheugen.leer_nonfood(winkel, omschr or naam_voluit)
             continue
         if any(
             abs(prijs - (h["prijs"] or 0.0)) < 0.02
@@ -546,46 +594,60 @@ def _sla_bonregels_op(
         ):
             continue
 
-        aantal = int(_getal(g.get("aantal")) or 1)
-        eenheid = str(g.get("eenheid") or "").strip().lower()
-        inhoud = _getal(g.get("inhoud"))
-        gewicht_schatting = _getal(g.get("gewicht_schatting_g"))
+        bonnaam = omschr or naam_voluit
+        r: Optional[Dict[str, Any]] = None
+        p = geheugen.zoek_bonnaam(winkel, omschr, naam_voluit)
+        if p:
+            r = _regel_uit_geheugen(p, g, winkel, prijs, "geheugen")
+            if omschr and p.get("niveau") == "variant":
+                geheugen.koppel_bonnaam(p["id"], winkel, omschr)  # de echte bonnaam ook onthouden
+        else:
+            fz = geheugen.zoek_bonnaam_fuzzy(winkel, bonnaam, ean=str(g.get("ean") or ""))
+            if fz:
+                p, score = fz
+                r = _regel_uit_geheugen(p, g, winkel, prijs, "geheugen_fuzzy",
+                                        f"lijkt op {p['naam']} ({round(score * 100)}%), klopt dat?")
 
-        categorie = _schat_categorie(f"{naam_voluit} {generiek}")
-        gewicht_g, gewicht_geschat = bepaal_gewicht(
-            naam_voluit, generiek, aantal, eenheid, inhoud, gewicht_schatting, categorie
-        )
-        voed = zoek_voeding(naam_voluit, winkel, categorie, generiek=generiek)
-        if "categorie" in voed and voed["categorie"]:
-            categorie = voed["categorie"]
-        if "gewicht_g" in voed and voed["gewicht_g"]:
-            gewicht_g = voed["gewicht_g"]
-            gewicht_geschat = False
+        if r is None:
+            aantal = int(_getal(g.get("aantal")) or 1)
+            eenheid = str(g.get("eenheid") or "").strip().lower()
+            categorie = _schat_categorie(f"{naam_voluit} {generiek}")
+            gewicht_g, gewicht_geschat = bepaal_gewicht(
+                naam_voluit, generiek, aantal, eenheid, _getal(g.get("inhoud")), _getal(g.get("gewicht_schatting_g")), categorie
+            )
+            voed = zoek_voeding(naam_voluit, winkel, categorie, generiek=generiek)
+            macro = voed["macro"]
+            status = voed["status"]
+            reden = voed.get("reden") or ""
+            if status == "ok" and gewicht_geschat:
+                status, reden = "gok", "gewicht geschat"
+            variant = geheugen.leer_nieuw_uit_bon(g, winkel, categorie, gewicht_g, aantal, macro,
+                                                  voed["voedingsbron"], ean=str(voed.get("ean") or ""))
+            r = {
+                "product_id": variant["id"], "naam": naam_voluit, "aantal": aantal, "gewicht_g": gewicht_g,
+                "categorie": categorie, "macro": macro, "voedingsbron": voed["voedingsbron"], "status": status,
+                "reden": reden, "ean": str(voed.get("ean") or ""), "herkomst": "nieuw",
+            }
 
-        macro = voed["macro"]
-        status = voed["status"]
-        reden = extra_reden or voed.get("reden") or ""
-
-        kcal_totaal = macro["kcal"] * gewicht_g / 100.0
+        macro = r["macro"]
+        status, reden = r["status"], extra_reden or r["reden"]
+        kcal_totaal = macro["kcal"] * r["gewicht_g"] / 100.0
         if (
             macro["kcal"] > 900
-            or (kcal_totaal > 5000 and categorie != "Suiker/meel/olie")
-            or (gewicht_g > 5000 and categorie != "Drinken")
+            or (kcal_totaal > 5000 and r["categorie"] != "Suiker/meel/olie")
+            or (r["gewicht_g"] > 5000 and r["categorie"] != "Drinken")
         ):
-            status = "gok"
-            reden = "kcal/gewicht ongewoon"
-        elif status == "ok" and gewicht_geschat:
-            status = "gok"
-            reden = "gewicht geschat"
+            status, reden = "gok", "kcal/gewicht ongewoon"
         elif status == "ok" and nakijken:
-            status = "gok"
-            reden = extra_reden or "som klopt niet"
+            status, reden = "gok", extra_reden or "som klopt niet"
 
+        aankopen.append((r["product_id"], prijs / max(1, r["aantal"])))
         opgeslagen.append(
             (
-                bon_id, naam_voluit, aantal, gewicht_g, round(prijs, 2), categorie,
-                macro["kcal"], macro["eiwit"], macro["kh"], macro["suiker"], macro["vet"], macro["vezel"], macro["zout"],
-                voed["voedingsbron"], status, reden, str(voed.get("ean") or ""),
+                bon_id, r["naam"], r["aantal"], r["gewicht_g"], round(prijs, 2), r["categorie"],
+                macro["kcal"], macro["eiwit"], macro["kh"], macro["suiker"], macro["vet"],
+                float(macro.get("verzadigd") or 0), macro["vezel"], macro["zout"],
+                r["voedingsbron"], status, reden, r["ean"], r["product_id"], r["herkomst"], bonnaam,
             )
         )
 
@@ -594,9 +656,9 @@ def _sla_bonregels_op(
         conn.executemany(
             """
             INSERT INTO regels (bon_id, naam, aantal, gewicht_g, prijs, categorie,
-                                kcal, eiwit, kh, suiker, vet, vezel, zout,
-                                voedingsbron, status, reden, ean)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                kcal, eiwit, kh, suiker, vet, verzadigd, vezel, zout,
+                                voedingsbron, status, reden, ean, product_id, herkomst, bonnaam)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             opgeslagen,
         )
@@ -608,7 +670,46 @@ def _sla_bonregels_op(
             """,
             (winkel, datum, totaal, nakijken, duur_sec, extra_json, bon_id),
         )
+    for pid, eenheid_prijs in aankopen:
+        geheugen.registreer_aankoop(pid, winkel, eenheid_prijs, datum)
     ruim_uploads_op()
+
+
+ARTIKEL_REGEL = re.compile(r"^\s*(?P<naam>.*?[A-Za-z].*?)\s+(?P<bedrag>-?\d{1,4}[.,]\d{2})\s*[A-Z€]?\s*$")
+AANTAL_REGEL = re.compile(r"\d+\s*[xX×]\s*\d")
+NIET_ARTIKEL = re.compile(r"\b(sub)?totaal\b|te betalen|btw|bonuskaart|pinnen|betaald|wisselgeld|zegels?|punten", re.I)
+
+
+def probeer_zonder_llm(tekst: str, winkel: str, totaal: Optional[float]) -> Optional[List[Dict[str, Any]]]:
+    """Alle regels al bekend (product of non-food) en de som klopt -> geen taalmodel nodig.
+
+    Stopt bij twijfel: aantal-regels ("2 x 0,49"), onbekende regels of een som die niet klopt.
+    """
+    if not winkel or totaal is None:
+        return None
+    regels: List[Dict[str, Any]] = []
+    for lijn in tekst.splitlines():
+        lijn = lijn.strip()
+        if not lijn or NIET_ARTIKEL.search(lijn):
+            continue
+        if AANTAL_REGEL.search(lijn):
+            return None
+        m = ARTIKEL_REGEL.match(lijn)
+        if not m:
+            continue
+        naam = m.group("naam").strip()
+        bedrag = _getal(m.group("bedrag"))
+        if bedrag is None:
+            return None
+        if bedrag < 0 or geheugen.is_nonfood(winkel, naam):
+            regels.append({"omschrijving": naam, "naam_voluit": naam, "bedrag": bedrag, "voeding": False})
+            continue
+        if not geheugen.zoek_bonnaam(winkel, naam):
+            return None
+        regels.append({"omschrijving": naam, "naam_voluit": naam, "bedrag": bedrag, "voeding": True})
+    if not regels or abs(sum(r["bedrag"] for r in regels) - totaal) > 0.05:
+        return None
+    return regels
 
 
 def _verwerk_bon(bon_id: int) -> None:
@@ -632,6 +733,11 @@ def _verwerk_bon(bon_id: int) -> None:
     ruw_tekst = tekst_uit_pdf(pad) if pad.lower().endswith(".pdf") else ocr(pad)
     winkel_meta, datum_meta, totaal_meta = haal_metadata(ruw_tekst)
     schone_tekst = herstel_prijzen(filter_betaalregels(ruw_tekst))
+    snel = probeer_zonder_llm(schone_tekst, winkel_meta, totaal_meta) if datum_meta else None
+    if snel is not None:
+        _sla_bonregels_op(bon_id, winkel_meta, datum_meta, totaal_meta, 0, snel, hand_regels, t0,
+                          extra_json=json.dumps({"zonder_taalmodel": True}))
+        return
     uitkomst = _ollama_chat(PROMPT + "\n\nBON:\n" + schone_tekst, model=TEKST_MODEL, ctx=8192, keep_alive=0)
 
     winkel = winkel_meta or _detecteer_winkel(str(uitkomst.get("winkel") or ""), schone_tekst)
@@ -721,6 +827,12 @@ def _verwerk_bonfoto(bon_id: int) -> None:
     if fallback_ocr_blokken:
         regels_tekst = (regels_tekst + "\n" + "\n".join(fallback_ocr_blokken)).strip()
     schone_tekst = filter_betaalregels(regels_tekst) if regels_tekst else herstel_prijzen(filter_betaalregels(ruw_ocr))
+    mem_info = json.dumps({"vrij_voor_visie_mb": vrij_voor, "vrij_na_visie_mb": vrij_na, "stroken": strook_stats})
+    if datum_meta and not twee_bonnen and not fallback_ocr_blokken:
+        snel = probeer_zonder_llm(schone_tekst, winkel_meta, totaal_meta)
+        if snel is not None:
+            _sla_bonregels_op(bon_id, winkel_meta, datum_meta, totaal_meta, 0, snel, hand_regels, t0, extra_json=mem_info)
+            return
     uitkomst = _ollama_chat(PROMPT + "\n\nBON:\n" + schone_tekst, model=TEKST_MODEL, ctx=8192, keep_alive=0)
 
     winkel = winkel_meta or _detecteer_winkel(str(visie_winkel or uitkomst.get("winkel") or ""), ruw_ocr)
@@ -735,7 +847,6 @@ def _verwerk_bonfoto(bon_id: int) -> None:
     som_alle = sum((_getal(g.get("bedrag")) or 0.0) for g in regels_raw)
     nakijken = 1 if (twee_bonnen or datum_geschat or not winkel or not datum or totaal is None or abs(som_alle - totaal) > 0.05) else 0
     extra_reden = "mogelijk 2 bonnen op 1 foto" if twee_bonnen else ("datum geschat" if datum_geschat else "")
-    mem_info = json.dumps({"vrij_voor_visie_mb": vrij_voor, "vrij_na_visie_mb": vrij_na, "stroken": strook_stats})
     _sla_bonregels_op(bon_id, winkel, datum, totaal, nakijken, regels_raw, hand_regels, t0, extra_reden=extra_reden, extra_json=mem_info)
 
 
@@ -790,6 +901,7 @@ def parse_etiket_tekst(tekst: str) -> Optional[Dict[str, Any]]:
 
     veld_pats = {
         "vet": r"vet(?:ten)?[^\d\n]{0,20}(\d+(?:\.\d+)?)(?:\s*[g9]\b)?",
+        "verzadigd": r"(?<!on)verzadigd[^\d\n]{0,25}(\d+(?:\.\d+)?)(?:\s*[g9]\b)?",
         "kh": r"koolhydrat(?:en)?[^\d\n]{0,20}(\d+(?:\.\d+)?)(?:\s*[g9]\b)?",
         "suiker": r"suiker(?:s)?[^\d\n]{0,20}(\d+(?:\.\d+)?)(?:\s*[g9]\b)?",
         "vezel": r"vezel(?:s)?[^\d\n]{0,20}(\d+(?:\.\d+)?)(?:\s*[g9]\b)?",
@@ -849,11 +961,30 @@ def parse_etiket_tekst(tekst: str) -> Optional[Dict[str, Any]]:
         "kh": round(beste["kh"] or 0.0, 1),
         "suiker": round(beste["suiker"] or 0.0, 1),
         "vet": round(beste["vet"] or 0.0, 1),
+        "verzadigd": round(min(beste.get("verzadigd") or 0.0, beste["vet"] or 0.0), 1),
         "vezel": round(beste["vezel"] or 0.0, 1),
         "zout": round(beste["zout"] or 0.0, 2),
         "status": status,
         "reden": reden,
     }
+
+
+MAALTIJD_FOTO_MAX = 768      # px; genoeg om eten te herkennen, veel sneller dan 1600
+MAALTIJD_FOTO_TIMEOUT = 300  # s per foto
+
+
+def _maaltijd_rij(bon_id: int, naam: str, gewicht: float, categorie: str, macro: Dict[str, float], bron: str,
+                  status: str, reden: str, portie: float, ean: str, foto: str, product_id: Optional[int],
+                  herkomst: str) -> Tuple[Any, ...]:
+    return (
+        bon_id, naam, 1, round(float(gewicht), 1), 0.0, categorie,
+        macro["kcal"], macro["eiwit"], macro["kh"], macro["suiker"], macro["vet"], float(macro.get("verzadigd") or 0),
+        macro["vezel"], macro["zout"], bron, status, reden, portie, 1, 1, ean, foto, product_id, herkomst,
+    )
+
+
+def _macro_van(p: Dict[str, Any]) -> Dict[str, float]:
+    return {k: float(p.get(k) or 0) for k in geheugen.MACRO_KEYS}
 
 
 def _verwerk_maaltijd(bon_id: int) -> None:
@@ -863,6 +994,7 @@ def _verwerk_maaltijd(bon_id: int) -> None:
         if not bon:
             return
         extra = json.loads(bon["extra_json"] or "{}")
+        datum = bon["datum"] or datetime.now().strftime("%Y-%m-%d")
         conn.execute("UPDATE bonnen SET status = 'bezig', fout = '' WHERE id = ?", (bon_id,))
 
     tekst = str(extra.get("tekst") or "").strip()
@@ -875,9 +1007,17 @@ def _verwerk_maaltijd(bon_id: int) -> None:
         _STATUS["bestand"] = "Maaltijd / snack"
 
     opgeslagen: List[Tuple[Any, ...]] = []
-    mem_stats: Dict[str, Any] = {}
+    gegeten: List[Dict[str, Any]] = []
+    mem_stats: Dict[str, Any] = {"fotos": fotos, "tekst": tekst, "portie": portie}
+    eerste_foto = next((f.get("pad", "") for f in fotos if f.get("pad")), "")
 
-    # 1. Barcode en Etiket (gaan vóór schatting)
+    def voeg_toe(p: Dict[str, Any], naam: str, gram: float, bron: str, status: str, reden: str, ean: str, herkomst: str) -> None:
+        cat = _basis_categorie(p)
+        opgeslagen.append(_maaltijd_rij(bon_id, naam, gram, cat, _macro_van(p), bron, status, reden, portie, ean,
+                                        eerste_foto, p["id"], herkomst))
+        gegeten.append({"product_id": p["id"], "gram": gram})
+
+    # 1. Barcode en etiket (gaan vóór schatting)
     for f in fotos:
         soort, pad = f.get("soort", ""), f.get("pad", "")
         if not pad or not os.path.isfile(pad):
@@ -886,47 +1026,70 @@ def _verwerk_maaltijd(bon_id: int) -> None:
             ean = decodeer_barcode(pad)
             hit = haal_off_barcode(ean) if ean else None
             if hit:
-                m = hit["macro"]
-                opgeslagen.append((
-                    bon_id, hit["naam"], 1, hit["gewicht_g"], 0.0, _schat_categorie(hit["naam"]),
-                    m["kcal"], m["eiwit"], m["kh"], m["suiker"], m["vet"], m["vezel"], m["zout"],
-                    "OFF", "ok", "", portie, 1, 1, ean, pad,
-                ))
+                p = geheugen.zoek_bonnaam_fuzzy("", "", ean=ean)
+                if p:
+                    v = p[0]
+                else:
+                    m = dict(hit["macro"])
+                    cat = _schat_categorie(hit["naam"])
+                    basis = geheugen.maak_basis(geheugen.basisnaam_van(hit["naam"]), cat, m, "ai_nuc")
+                    v = geheugen.maak_variant(basis["id"], hit["naam"], "", "", hit["gewicht_g"], m, "barcode", ean=ean)
+                voeg_toe(v, v["naam"], float(v.get("portie_g") or hit["gewicht_g"]), "barcode", "ok", "", ean, "barcode")
         elif soort == "Etiket":
             tab = parse_etiket_tekst(ocr(pad, psm="6"))
             if tab:
                 naam = tekst or "Product (etiket)"
                 reden_et = tab.get("reden") or ("" if tab["status"] == "ok" else "etiket onvolledig")
-                opgeslagen.append((
-                    bon_id, naam, 1, 100.0, 0.0, _schat_categorie(naam),
-                    tab["kcal"], tab["eiwit"], tab["kh"], tab["suiker"], tab["vet"], tab["vezel"], tab["zout"],
-                    "etiket", tab["status"], reden_et, portie, 1, 1, "", pad,
-                ))
+                gevonden = geheugen.vind_voor_maaltijd(naam, naam, tekst) if tekst else None
+                p = gevonden[0] if gevonden else geheugen.maak_basis(naam, _schat_categorie(naam), tab, "etiket")
+                if tab["status"] == "ok":
+                    geheugen.werk_bij(p["id"], {k: tab[k] for k in geheugen.MACRO_KEYS if k in tab}, "etiket")
+                    p = geheugen.product(p["id"]) or p
+                else:
+                    p = {**p, **{k: tab[k] for k in geheugen.MACRO_KEYS if k in tab}}
+                voeg_toe(p, naam, float(p.get("portie_g") or 100.0), "etiket", tab["status"], reden_et, "", "etiket")
 
-    # 2. Eten / Menu foto's (visiemodel)
+    # 2. Vaste maaltijd? (zelfde omschrijving al 2x met dezelfde onderdelen)
+    if tekst and not opgeslagen:
+        sj = geheugen.sjabloon_voor_tekst(tekst)
+        if sj:
+            for o in sj["onderdelen"]:
+                p = geheugen.product(o["product_id"])
+                if p:
+                    voeg_toe(p, p["naam"], float(o["gram"]), "vaste maaltijd", "ok", "", p.get("ean") or "", "sjabloon")
+            mem_stats["sjabloon"] = sj["naam"]
+
+    # 3. Eten / Menu foto's (visiemodel, kleiner beeld en tijdslimiet)
     eten_menu = [f for f in fotos if f.get("soort") in ("Eten", "Menu") and os.path.isfile(f.get("pad", ""))]
     visie_beschrijvingen: List[str] = []
-    eerste_foto = next((f.get("pad", "") for f in fotos if f.get("pad")), "")
+    foto_fout = ""
     if eten_menu and not opgeslagen:
         vrij_voor = wacht_op_geheugen(bon_id)
         with get_conn() as conn:
             conn.execute("UPDATE bonnen SET status = 'bezig' WHERE id = ?", (bon_id,))
         for f in eten_menu:
             hint = f"De gebruiker koos/schreef: {tekst}" if tekst else "Kies het eerste of duidelijkste gerecht."
-            v = _ollama_chat(
-                MAALTIJD_VISIE_PROMPT.format(menu_hint=hint),
-                model=VISIE_MODEL,
-                afbeelding=_afbeelding_b64(f["pad"]),
-                ctx=4096,
-                keep_alive=0,
-            )
-            for g in (v.get("gerechten") or []):
-                if isinstance(g, dict) and g.get("naam"):
-                    visie_beschrijvingen.append(f"{g['naam']} ({g.get('gewicht_g', 300)} g)")
-        mem_stats = {"vrij_voor_visie_mb": vrij_voor, "vrij_na_visie_mb": vrij_mb()}
+            try:
+                v = _ollama_chat(
+                    MAALTIJD_VISIE_PROMPT.format(menu_hint=hint),
+                    model=VISIE_MODEL,
+                    afbeelding=_afbeelding_b64(f["pad"], maxzijde=MAALTIJD_FOTO_MAX),
+                    ctx=4096,
+                    keep_alive=0,
+                    num_predict=400,
+                    timeout=MAALTIJD_FOTO_TIMEOUT,
+                )
+                for g in (v.get("gerechten") or []):
+                    if isinstance(g, dict) and g.get("naam"):
+                        visie_beschrijvingen.append(f"{g['naam']} ({g.get('gewicht_g', 300)} g)")
+            except Exception as e:
+                foto_fout = f"foto niet herkend ({str(e)[:80]})"
+        mem_stats.update({"vrij_voor_visie_mb": vrij_voor, "vrij_na_visie_mb": vrij_mb()})
+        if foto_fout:
+            mem_stats["foto_fout"] = foto_fout
         ontlaad([VISIE_MODEL])
 
-    # 3. Tekst of visie-beschrijving -> qwen3:4b -> NEVO
+    # 4. Tekst of visie-beschrijving -> qwen3:4b -> eerst het productgeheugen, anders NEVO + leren
     gecombineerde_tekst = "; ".join(visie_beschrijvingen) if visie_beschrijvingen else tekst
     if gecombineerde_tekst and not opgeslagen:
         uit = _ollama_chat(MAALTIJD_TEKST_PROMPT.format(tekst=gecombineerde_tekst), model=TEKST_MODEL, ctx=4096, keep_alive=0)
@@ -937,13 +1100,19 @@ def _verwerk_maaltijd(bon_id: int) -> None:
             gen = str(g.get("generiek") or naam).strip()
             cat = str(g.get("categorie") or _schat_categorie(naam))
             gew = float(_getal(g.get("gewicht_g")) or 300.0)
+            gevonden = geheugen.vind_voor_maaltijd(naam, gen, tekst)
+            if gevonden:
+                p = gevonden[0]
+                gram = float(p.get("portie_g") or gew)
+                zeker = geheugen.BRON_RANG.get(p.get("bron") or "", 0) >= geheugen.BRON_RANG["nevo"]
+                voeg_toe(p, p["naam"], gram, geheugen.BRON_LABEL.get(p.get("bron") or "", "geheugen"),
+                         "gok", "portie geschat" if zeker else "maaltijd geschat", "", "geheugen")
+                continue
             voed = zoek_voeding(naam, "Uit eten / snack", cat, generiek=gen)
-            m = voed["macro"]
-            opgeslagen.append((
-                bon_id, naam, 1, gew, 0.0, cat,
-                m["kcal"], m["eiwit"], m["kh"], m["suiker"], m["vet"], m["vezel"], m["zout"],
-                voed["voedingsbron"], "gok", "maaltijd geschat", portie, 1, 1, "", eerste_foto,
-            ))
+            soort = "gerecht" if cat in ("Maaltijd", "Snack") else "product"
+            p = geheugen.maak_basis(naam, cat, voed["macro"], "ai_nuc", soort=soort)
+            voeg_toe({**p, **({} if p.get("bron") == "nevo" else voed["macro"])}, naam, gew, voed["voedingsbron"],
+                     "gok", "maaltijd geschat", "", "nieuw")
 
     duur_sec = round(time.time() - t0, 1)
     with get_conn() as conn:
@@ -951,13 +1120,25 @@ def _verwerk_maaltijd(bon_id: int) -> None:
             conn.executemany(
                 """
                 INSERT INTO regels (bon_id, naam, aantal, gewicht_g, prijs, categorie,
-                                    kcal, eiwit, kh, suiker, vet, vezel, zout,
-                                    voedingsbron, status, reden, deel_pct, dagen, hand_toegevoegd, ean, foto_pad)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    kcal, eiwit, kh, suiker, vet, verzadigd, vezel, zout,
+                                    voedingsbron, status, reden, deel_pct, dagen, hand_toegevoegd, ean, foto_pad,
+                                    product_id, herkomst)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 opgeslagen,
             )
-        conn.execute(
-            "UPDATE bonnen SET status = 'klaar', verwerk_sec = ?, extra_json = ? WHERE id = ?",
-            (duur_sec, json.dumps(mem_stats) if mem_stats else "", bon_id),
-        )
+            conn.execute(
+                "UPDATE bonnen SET status = 'klaar', verwerk_sec = ?, extra_json = ?, fout = ? WHERE id = ?",
+                (duur_sec, json.dumps(mem_stats), foto_fout, bon_id),
+            )
+        else:
+            melding = ("De foto kon niet op tijd herkend worden. Typ wat je gegeten hebt en voeg het opnieuw toe; "
+                       "de foto blijft 30 dagen bewaard.") if foto_fout else "Niets herkend. Typ wat je gegeten hebt."
+            conn.execute(
+                "UPDATE bonnen SET status = 'fout', nakijken = 1, verwerk_sec = ?, extra_json = ?, fout = ? WHERE id = ?",
+                (duur_sec, json.dumps(mem_stats), melding, bon_id),
+            )
+    for o in gegeten:
+        geheugen.registreer_gegeten(o["product_id"], datum)
+    if tekst and gegeten and "sjabloon" not in mem_stats:
+        geheugen.registreer_combinatie(tekst, gegeten)

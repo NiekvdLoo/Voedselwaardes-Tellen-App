@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from rapidfuzz import fuzz
 
-from .db import get_conn, norm_naam
+
 
 # NEVO staat NIET in de repository (licentievoorwaarden RIVM). Het bestand staat op de NUC in /share.
 _NEVO_KANDIDATEN = [
@@ -78,6 +78,11 @@ _OFF_LOCK = threading.Lock()
 _LAST_OFF_TS = 0.0
 
 
+# grove aandeel verzadigd vet in het totale vet per categorie (alleen voor categorie-gokken)
+VERZADIGD_AANDEEL = {"Zuivel": 0.65, "Beleg": 0.55, "Vlees": 0.4, "Snack": 0.45, "Suiker/meel/olie": 0.3,
+                     "Vis": 0.25, "Sauzen": 0.15, "Groente/fruit": 0.15}
+
+
 def _num(val: Any) -> float:
     if val is None or val == "":
         return 0.0
@@ -125,75 +130,13 @@ def _laad_nevo() -> List[Tuple[str, str, Dict[str, float]]]:
                     "kh": round(_num(row.get("CHO (g)")), 1),
                     "suiker": round(_num(row.get("SUGAR (g)")), 1),
                     "vet": round(_num(row.get("FAT (g)")), 1),
+                    "verzadigd": round(_num(row.get("FASAT (g)")), 1),
                     "vezel": round(_num(row.get("FIBT (g)")), 1),
                     "zout": round(na_mg * 2.5 / 1000.0, 2),
                 }
                 rijen.append((zoek, groep, macro))
         _NEVO_DATA = rijen
         return _NEVO_DATA
-
-
-def zoek_cache(naam: str, winkel: str) -> Optional[Dict[str, Any]]:
-    nn = norm_naam(naam)
-    with get_conn() as conn:
-        row = conn.execute(
-            "SELECT * FROM producten WHERE naam_norm = ? AND lower(winkel) = lower(?)",
-            (nn, winkel or ""),
-        ).fetchone()
-        if row:
-            return dict(row)
-    return None
-
-
-def sla_product_op(
-    naam: str,
-    winkel: str,
-    categorie: str,
-    gewicht_g: float,
-    macro: Dict[str, float],
-    voedingsbron: str,
-    ean: str = "",
-    artikelcode: str = "",
-) -> None:
-    nn = norm_naam(naam)
-    if not nn:
-        return
-    with get_conn() as conn:
-        conn.execute(
-            """
-            INSERT INTO producten (naam_norm, winkel, categorie, gewicht_g, kcal, eiwit, kh, suiker, vet, vezel, zout, voedingsbron, ean, artikelcode)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(naam_norm, winkel) DO UPDATE SET
-                categorie=excluded.categorie,
-                gewicht_g=excluded.gewicht_g,
-                kcal=excluded.kcal,
-                eiwit=excluded.eiwit,
-                kh=excluded.kh,
-                suiker=excluded.suiker,
-                vet=excluded.vet,
-                vezel=excluded.vezel,
-                zout=excluded.zout,
-                voedingsbron=excluded.voedingsbron,
-                ean=excluded.ean,
-                artikelcode=excluded.artikelcode
-            """,
-            (
-                nn,
-                winkel or "",
-                categorie,
-                gewicht_g,
-                macro["kcal"],
-                macro["eiwit"],
-                macro["kh"],
-                macro["suiker"],
-                macro["vet"],
-                macro["vezel"],
-                macro["zout"],
-                voedingsbron,
-                ean,
-                artikelcode,
-            ),
-        )
 
 
 def zoek_nevo(naam: str, categorie: str = "") -> Optional[Tuple[Dict[str, float], str, str]]:
@@ -246,6 +189,7 @@ def _off_macro(p: Dict[str, Any]) -> Optional[Dict[str, float]]:
         "kh": round(_num(nut.get("carbohydrates_100g")), 1),
         "suiker": round(_num(nut.get("sugars_100g")), 1),
         "vet": round(_num(nut.get("fat_100g")), 1),
+        "verzadigd": round(_num(nut.get("saturated-fat_100g")), 1),
         "vezel": round(_num(nut.get("fiber_100g")), 1),
         "zout": round(_num(nut.get("salt_100g")), 2),
     }
@@ -304,19 +248,7 @@ def zoek_voeding(
     ean: str = "",
     generiek: str = "",
 ) -> Dict[str, Any]:
-    """Volledige voedingszoektocht: Cache -> NEVO -> OFF -> Categorie."""
-    cached = zoek_cache(naam, winkel)
-    if cached:
-        return {
-            "macro": {k: cached[k] for k in ("kcal", "eiwit", "kh", "suiker", "vet", "vezel", "zout")},
-            "voedingsbron": cached["voedingsbron"],
-            "status": "ok",
-            "reden": "",
-            "categorie": cached["categorie"],
-            "gewicht_g": cached["gewicht_g"],
-            "ean": cached["ean"],
-        }
-
+    """Voedingszoektocht voor onbekende producten: NEVO -> OFF -> categorie. (Het productgeheugen komt daarvoor.)"""
     zoekterm = (generiek or "").strip() or naam
     nevo_hit = zoek_nevo(zoekterm, categorie=categorie)
     if not nevo_hit and generiek and generiek.strip() != naam.strip():
@@ -337,4 +269,5 @@ def zoek_voeding(
         }
 
     macro = CATEGORIE_GEMIDDELDEN.get(categorie, CATEGORIE_GEMIDDELDEN["Droog"]).copy()
+    macro.setdefault("verzadigd", round(macro["vet"] * VERZADIGD_AANDEEL.get(categorie, 0.35), 1))
     return {"macro": macro, "voedingsbron": "categorie", "status": "gok", "reden": "geen NEVO-match"}

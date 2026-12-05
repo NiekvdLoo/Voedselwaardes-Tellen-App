@@ -6,22 +6,33 @@
 <title>Bonnen en voeding</title>
 <script>
   // Zorg dat relatieve paden (static/* en api/*) ook werken op /maaltijd en /bon
-  if (/\/(maaltijd|bon)\/?$/.test(location.pathname)) {
+  if (/\/(maaltijd|bon|producten)\/?$/.test(location.pathname)) {
     const base = document.createElement("base");
-    base.href = location.pathname.replace(/\/(maaltijd|bon)\/?$/, "/");
+    base.href = location.pathname.replace(/\/(maaltijd|bon|producten)\/?$/, "/");
     document.head.appendChild(base);
   }
+</script>
+<script>
+  // thema meteen zetten (voorkomt flitsen); /api/thema stuurt daarna de nachtmodus van het dashboard
+  try { if (localStorage.getItem("thema") === "nacht" || (!localStorage.getItem("thema") && matchMedia("(prefers-color-scheme: dark)").matches)) document.documentElement.dataset.thema = "nacht"; } catch (e) {}
 </script>
 <link rel="stylesheet" href="static/app.css">
 </head>
 <body>
-<div class="top">
+<header class="top">
   <h1>Bonnen en voeding</h1>
-  <button class="alt" id="nieuwM">+ Maaltijd / snack</button>
-  <button id="nieuwB">+ Bon toevoegen</button>
-</div>
+  <nav class="tabs" role="tablist" aria-label="Onderdelen">
+    <button role="tab" id="tabB" aria-selected="true" aria-controls="paneB">Bonnen</button>
+    <button role="tab" id="tabP" aria-selected="false" aria-controls="paneP">Producten</button>
+  </nav>
+  <div class="knoppen">
+    <button class="btn sec2" id="nieuwM">+ Maaltijd / snack</button>
+    <button class="btn" id="nieuwB">+ Bon</button>
+  </div>
+</header>
 
-<div class="wrap">
+<main class="wrap">
+ <section id="paneB" role="tabpanel" aria-labelledby="tabB">
   <div class="snelknoppen" aria-label="Snelknoppen">
     <button class="btn" id="snM">+ Maaltijd / snack</button>
     <button class="btn sec2" id="snB">+ Bon</button>
@@ -41,17 +52,20 @@
     <div class="macros" id="macros"></div>
   </section>
 
+  <div class="dagen" id="dagen" role="group" aria-label="Filter per dag"></div>
+  <section class="dag" id="dag" hidden aria-live="polite"></section>
+
   <div class="filters" role="group" aria-label="Filters">
     <span id="winkels"></span>
-    <button class="chip" id="onzeker" aria-pressed="false">Voor controleronde</button>
+    <button class="chip" id="onzeker" aria-pressed="false">Twijfel</button>
     <button class="chip" id="nakijken" aria-pressed="false">Nakijken</button>
     <input class="zoek" id="zoek" type="search" placeholder="Zoek product, barcode of artikelcode">
   </div>
 
   <div class="leg">
-    <span><i class="st" style="background:var(--g)"></i>zeker (NEVO / cache / barcode / etiket)</span>
-    <span><i class="st" style="background:var(--k)"></i>NUC twijfelt, gaat naar controleronde</span>
-    <span><i class="st" style="background:var(--v)"></i>handmatig aangepast</span>
+    <span><i class="st-dot" style="background:var(--gr-dot)"></i>zeker (geheugen, NEVO, barcode, etiket)</span>
+    <span><i class="st-dot" style="background:var(--or-dot)"></i>gok, even nakijken</span>
+    <span><i class="st-dot" style="background:var(--acc)"></i>door jou aangepast</span>
   </div>
 
   <div class="main">
@@ -61,14 +75,33 @@
 
   <div class="onder">
     <div class="kop" id="kop"></div>
-    <details class="acc" id="acc">
-      <summary>Hoe goed doet de NUC het? <b id="accs">nog geen controlerondes</b></summary>
-      <div class="sub" style="padding-bottom:12px">Nog geen controlerondes uitgevoerd (wordt toegevoegd in fase 1d).</div>
-    </details>
   </div>
+ </section>
 
-  <p class="note">Bron: NEVO-online 2025 v9.0, RIVM · Lokale verwerking via Ollama (qwen3:4b &amp; qwen2.5vl:3b)</p>
-</div>
+ <section id="paneP" role="tabpanel" aria-labelledby="tabP" hidden>
+  <div class="stats" id="pstats"></div>
+  <div class="filters" role="group" aria-label="Filters producten">
+    <select class="cat" id="pcat" aria-label="Categorie"></select>
+    <button class="chip ai" id="pnuc" aria-pressed="false">Lokale AI (NUC)</button>
+    <button class="chip ai" id="pag" aria-pressed="false">Antigravity</button>
+    <button class="chip" id="pdub" aria-pressed="false">Mogelijk dubbel</button>
+    <button class="chip" id="pik" aria-pressed="false">Alleen ik</button>
+    <input class="zoek" id="pzoek" type="search" placeholder="Zoek product, merk, bonnaam of barcode">
+    <a class="chip" href="api/producten.csv" download style="text-decoration:none;display:inline-flex;align-items:center">CSV</a>
+  </div>
+  <div class="leg">
+    <span><span class="tag ai">NUC</span> ingevuld door de lokale AI</span>
+    <span><span class="tag ai ag">Antigravity</span> nagekeken met internet</span>
+    <span>Ingesprongen regels zijn merken en huismerken van het basisproduct erboven</span>
+  </div>
+  <div class="main">
+    <div class="lijst" id="plijst"></div>
+    <aside class="ed" id="ped" aria-live="polite"></aside>
+  </div>
+ </section>
+
+  <p class="note">Bron: NEVO-online 2025 v9.0, RIVM · Lokale verwerking via Ollama · foto's en bonnen worden na 30 dagen verwijderd</p>
+</main>
 
 <!-- Pop-up: Maaltijd / snack -->
 <div class="dlg" id="dlg" role="dialog" aria-modal="true" aria-labelledby="dt">
@@ -114,7 +147,35 @@
   </div>
 </div>
 
+<!-- Pop-up: samenvoegen -->
+<div class="dlg" id="dlgSam" role="dialog" aria-modal="true" aria-labelledby="dst">
+  <div class="box">
+    <h2 id="dst">Samenvoegen?</h2>
+    <div class="sub">Kies welke je houdt. Bonnamen, prijzen en je eetgeschiedenis gaan mee.</div>
+    <div class="cmp" id="cmp"></div>
+    <div class="acts">
+      <button class="btn" id="samOk">Samenvoegen</button>
+      <button class="btn sec2" id="samGeen">Geen dubbel</button>
+      <button class="btn sec2" id="samX">Annuleren</button>
+    </div>
+  </div>
+</div>
+
+<!-- Pop-up: vaste maaltijd -->
+<div class="dlg" id="dlgSj" role="dialog" aria-modal="true" aria-labelledby="dsj">
+  <div class="box">
+    <h2 id="dsj">Opslaan als vaste maaltijd</h2>
+    <div class="sub">Typ je dit later precies zo in, dan neemt de app meteen deze onderdelen en grammen over.</div>
+    <div class="fg"><label class="full">Naam<input id="sjNaam" placeholder="Bijv. ontbijt yoghurt met muesli"></label></div>
+    <div class="acts">
+      <button class="btn" id="sjOk">Opslaan</button>
+      <button class="btn sec2" id="sjX">Annuleren</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 <script src="static/app.js"></script>
+<script src="static/producten.js"></script>
 </body>
 </html>

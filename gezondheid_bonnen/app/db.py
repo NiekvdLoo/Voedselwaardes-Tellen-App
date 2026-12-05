@@ -127,37 +127,37 @@ def set_instelling(sleutel: str, waarde: str) -> None:
         )
 
 
-def ruim_uploads_op() -> None:
-    """Verwijder originele uploads zodra alle regels ok/hand zijn, en alles ouder dan 30 dagen."""
-    nu = time.time()
-    max_leeftijd = 30 * 86400
-    with get_conn() as conn:
-        bonnen = conn.execute(
-            "SELECT id, status, upload_pad FROM bonnen WHERE upload_pad != ''"
-        ).fetchall()
-        for b in bonnen:
-            pad = b["upload_pad"]
-            if b["status"] == "klaar":
-                regels = conn.execute(
-                    "SELECT status FROM regels WHERE bon_id = ?", (b["id"],)
-                ).fetchall()
-                if regels and all(r["status"] in ("ok", "hand") for r in regels):
-                    _verwijder_bestand(pad)
-                    conn.execute(
-                        "UPDATE bonnen SET upload_pad = '' WHERE id = ?", (b["id"],)
-                    )
-                    continue
-            if pad and os.path.exists(pad) and (nu - os.path.getmtime(pad)) > max_leeftijd:
-                _verwijder_bestand(pad)
-                conn.execute(
-                    "UPDATE bonnen SET upload_pad = '' WHERE id = ?", (b["id"],)
-                )
+BEWAAR_DAGEN = 30
+FOTOS_DIR = os.path.join(os.path.dirname(UPLOADS_DIR) or ".", "fotos")
 
-    if os.path.isdir(UPLOADS_DIR):
-        for fn in os.listdir(UPLOADS_DIR):
-            pad = os.path.join(UPLOADS_DIR, fn)
-            if os.path.isfile(pad) and (nu - os.path.getmtime(pad)) > max_leeftijd:
+
+def ruim_uploads_op() -> None:
+    """Bonnen en foto's blijven altijd 30 dagen bewaard (ook na verwerking), zodat ze nog
+    nagekeken kunnen worden. Daarna worden ze verwijderd en de verwijzing leeggemaakt."""
+    nu = time.time()
+    max_leeftijd = BEWAAR_DAGEN * 86400
+
+    def oud(pad: str) -> bool:
+        return bool(pad) and os.path.isfile(pad) and (nu - os.path.getmtime(pad)) > max_leeftijd
+
+    with get_conn() as conn:
+        for b in conn.execute("SELECT id, upload_pad FROM bonnen WHERE upload_pad != ''").fetchall():
+            pad = b["upload_pad"]
+            if oud(pad) or not os.path.isfile(pad):
                 _verwijder_bestand(pad)
+                conn.execute("UPDATE bonnen SET upload_pad = '' WHERE id = ?", (b["id"],))
+        for r in conn.execute("SELECT id, foto_pad FROM regels WHERE foto_pad != ''").fetchall():
+            pad = r["foto_pad"]
+            if oud(pad) or not os.path.isfile(pad):
+                _verwijder_bestand(pad)
+                conn.execute("UPDATE regels SET foto_pad = '' WHERE id = ?", (r["id"],))
+
+    for map_ in (UPLOADS_DIR, FOTOS_DIR):
+        if os.path.isdir(map_):
+            for fn in os.listdir(map_):
+                pad = os.path.join(map_, fn)
+                if oud(pad):
+                    _verwijder_bestand(pad)
 
 
 def _verwijder_bestand(pad: str) -> None:

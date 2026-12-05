@@ -4,7 +4,7 @@
     "Droog", "Beleg", "Suiker/meel/olie", "Kruiden", "Kruidenmix",
     "Sauzen", "Snack", "Drinken", "Maaltijd"
   ];
-  const KL = { ok: "var(--g)", gok: "var(--k)", hand: "var(--v)" };
+  const KL = { ok: "var(--gr-dot)", gok: "var(--or-dot)", hand: "var(--acc)" };
   const $ = (id) => document.getElementById(id);
   const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
   const nf = (x, d = 0) => Number(x || 0).toLocaleString("nl-NL", { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -20,6 +20,9 @@
     selRegelId: null,
     openBonnen: new Set(),
     standaardDeel: 50,
+    weekVan: null,
+    dag: null,
+    dagData: null,
   };
   let mFotos = [];
   let mPortie = 100;
@@ -44,6 +47,44 @@
     return res.json();
   }
 
+  // ---- thema: volgt de nachtmodus van het dashboard, anders het apparaat ----
+  async function thema() {
+    let nacht = null;
+    try { nacht = (await api("api/thema")).nacht; } catch {}
+    if (nacht === null || nacht === undefined) nacht = matchMedia("(prefers-color-scheme: dark)").matches;
+    document.documentElement.dataset.thema = nacht ? "nacht" : "licht";
+    try { localStorage.setItem("thema", nacht ? "nacht" : "licht"); } catch {}
+  }
+  thema();
+  setInterval(thema, 60000);
+
+  // ---- tabbladen ----
+  function toonTab(naam) {
+    const p = naam === "producten";
+    $("tabB").setAttribute("aria-selected", String(!p));
+    $("tabP").setAttribute("aria-selected", String(p));
+    $("paneB").hidden = p;
+    $("paneP").hidden = !p;
+    if (p && window.BV.laadProducten) window.BV.laadProducten();
+    if (!p) laadAlles().catch((e) => toast(e.message));
+  }
+
+  window.BV = { api, toast, esc, nf, CATS, toonTab };
+
+  const isoDag = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const vandaagIso = () => isoDag(new Date());
+  function maandag(iso) {
+    const d = iso ? new Date(iso + "T12:00:00") : new Date();
+    d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+    return isoDag(d);
+  }
+  function plusDagen(iso, n) {
+    const d = new Date(iso + "T12:00:00");
+    d.setDate(d.getDate() + n);
+    return isoDag(d);
+  }
+  const DAGNAAM = ["zo", "ma", "di", "wo", "do", "vr", "za"];
+
   async function laadAlles() {
     const params = new URLSearchParams();
     if (state.win && state.win !== "Alle") params.set("winkel", state.win);
@@ -51,13 +92,21 @@
     if (state.nakijken) params.set("nakijken", "true");
     if (state.q) params.set("q", state.q);
 
-    const [weekData, bonnenData, statusData] = await Promise.all([
-      api("api/week"),
+    if (!state.weekVan) state.weekVan = maandag();
+    const [weekData, bonnenData, statusData, dagData] = await Promise.all([
+      api("api/week?van=" + state.weekVan),
       api("api/bonnen?" + params.toString()),
       api("api/status"),
+      state.dag ? api("api/dag?datum=" + state.dag) : Promise.resolve(null),
     ]);
+    state.dagData = dagData;
     state.week = weekData;
     state.bonnen = bonnenData.bonnen || [];
+    if (dagData) {
+      const ids = new Set(dagData.posten.map((p) => p.bon_id));
+      state.bonnen = state.bonnen.filter((b) => ids.has(b.id));
+      state.bonnen.forEach((b) => state.openBonnen.add(b.id));
+    }
     state.standaardDeel = bonnenData.standaard_deel_pct ?? 50;
     state.status = statusData;
 
@@ -87,6 +136,8 @@
 
   function render() {
     renderWeek();
+    renderDagen();
+    renderDag();
     renderFilters();
     renderLijst();
     renderEditor();
@@ -96,7 +147,8 @@
   function renderWeek() {
     const w = state.week;
     if (!w) return;
-    $("weekLabel").textContent = `Week (${w.van} t/m ${w.tot}) · mijn deel, verspreid over hoe lang producten meegaan`;
+    const kort = (iso) => new Date(iso + "T12:00:00").toLocaleDateString("nl-NL", { day: "numeric", month: "short" });
+    $("weekLabel").textContent = `Week ${kort(w.van)} t/m ${kort(w.tot)} · mijn deel, verspreid over hoe lang producten meegaan`;
     const tot = w.totaal || {};
     const K = tot.kcal || 0;
     $("kcal").innerHTML = `${nf(K)}<small>kcal</small>`;
@@ -108,14 +160,47 @@
       ["Eiwit", tot.eiwit || 0, "var(--e)", 4],
       ["Koolhydraten", tot.kh || 0, "var(--k)", 4],
       ["Vet", tot.vet || 0, "var(--v)", 9],
-      ["waarvan suiker", tot.suiker || 0, "color-mix(in srgb,var(--k) 55%,var(--rule))", 0],
-      ["Vezels", tot.vezel || 0, "var(--g)", 0],
+      ["waarvan suiker", tot.suiker || 0, "color-mix(in srgb,var(--k) 55%,var(--vlak))", 0],
+      ["waarvan verzadigd", tot.verzadigd || 0, "color-mix(in srgb,var(--v) 55%,var(--vlak))", 0],
+      ["Vezels", tot.vezel || 0, "var(--gr-dot)", 0],
     ];
     const mx = Math.max(...macros.map((m) => m[1]), 1);
     $("macros").innerHTML = macros.map(([n, x, c, kc]) => {
       const pct = kc && K > 0 ? ` · ${nf((x * kc / K) * 100)} %` : "";
       return `<div class="mrow"><span>${n}</span><div class="bar"><i style="width:${(x / mx) * 100}%;background:${c}"></i></div><span class="num">${nf(x)} g${pct}</span></div>`;
     }).join("");
+  }
+
+  function renderDagen() {
+    const w = state.week;
+    if (!w) return;
+    const vandaag = vandaagIso();
+    $("dagen").innerHTML = `<button class="pijl" data-wk="-7" aria-label="Vorige week">‹</button>
+      <button class="dagknop week-alles" data-dag="" aria-pressed="${!state.dag}"><b>Hele week</b><span>${nf((w.totaal || {}).kcal || 0)}</span></button>
+      ${w.per_dag.map((d) => {
+        const dt = new Date(d.datum + "T12:00:00");
+        return `<button class="dagknop${d.datum === vandaag ? " vandaag" : ""}" data-dag="${d.datum}" aria-pressed="${state.dag === d.datum}">
+          <b>${DAGNAAM[dt.getDay()]} ${dt.getDate()}</b><span>${nf(d.kcal)} kcal</span></button>`;
+      }).join("")}
+      <button class="pijl" data-wk="7" aria-label="Volgende week">›</button>`;
+  }
+
+  function renderDag() {
+    const el = $("dag");
+    const d = state.dagData;
+    if (!state.dag || !d) { el.hidden = true; return; }
+    el.hidden = false;
+    const dt = new Date(d.datum + "T12:00:00").toLocaleDateString("nl-NL", { weekday: "long", day: "numeric", month: "long" });
+    const t = d.totaal;
+    el.innerHTML = `<div class="sub">Wat telt mee op</div><h2>${esc(dt)}</h2>
+      <div class="big">${nf(t.kcal)}<small>kcal</small></div>
+      <div class="sub">eiwit ${nf(t.eiwit)} g · koolhydraten ${nf(t.kh)} g · vet ${nf(t.vet)} g (verzadigd ${nf(t.verzadigd)} g) · vezels ${nf(t.vezel)} g · zout ${nf(t.zout, 1)} g</div>
+      <div style="margin-top:10px">${d.posten.length ? d.posten.map((p) => `
+        <div class="post" data-post="${p.regel_id}" data-pb="${p.bon_id}" tabindex="0">
+          <span class="pn"><i class="st-dot" style="background:${KL[p.status] || "var(--or-dot)"}"></i>${esc(p.naam)}</span>
+          <span class="num">${nf(p.kcal)} kcal</span>
+          <span class="sub">${p.maaltijd ? "zelf gegeten" : `${esc(p.winkel)} · dag ${p.dag_nr} van ${p.dagen} · jouw deel ${p.deel_pct} %`}</span>
+        </div>`).join("") : `<div class="sub">Niets voor deze dag.</div>`}</div>`;
   }
 
   function renderFilters() {
@@ -133,7 +218,7 @@
 
   function renderLijst() {
     if (!state.bonnen.length) {
-      $("lijst").innerHTML = `<div class="bon" style="padding:16px">Geen bonnen gevonden. Klik op <b>+ Bon toevoegen</b> of <b>+ Maaltijd / snack</b>.</div>`;
+      $("lijst").innerHTML = `<div class="bon" style="padding:20px">${state.dag ? "Op deze dag telt niets mee. " : ""}Geen bonnen gevonden. Klik op <b>+ Bon toevoegen</b> of <b>+ Maaltijd / snack</b>.</div>`;
       return;
     }
     $("lijst").innerHTML = state.bonnen.map((b) => {
@@ -142,7 +227,7 @@
         return `<article class="bon"><div class="bh"><b>${esc(b.winkel || "Nieuwe invoer")}</b><span class="tag">${esc(b.bron)}</span><span class="tag w">${lbl}</span></div></article>`;
       }
       if (b.status === "fout") {
-        return `<article class="bon"><div class="bh"><b>${esc(b.winkel || "Fout bij verwerken")}</b><span class="tag w">fout: ${esc(b.fout)}</span>${b.heeft_upload ? `<button class="btn sec2" data-hv="${b.id}" style="margin-left:auto;min-height:36px;padding:6px 12px">Opnieuw verwerken</button>` : ""}</div></article>`;
+        return `<article class="bon"><div class="bh"><b>${esc(b.winkel || "Fout bij verwerken")}</b><span class="tag w" style="white-space:normal">${esc(b.fout)}</span>${b.heeft_upload ? `<button class="btn sec2 klein" data-hv="${b.id}" style="margin-left:auto">Opnieuw verwerken</button>` : ""}</div></article>`;
       }
       const rs = b.regels || [];
       const isO = state.openBonnen.has(b.id) || !!state.q || state.onzeker || state.nakijken;
@@ -169,13 +254,15 @@
           <button class="btn" data-ms="${b.id}" style="min-height:36px;padding:6px 12px">Bewaar</button></div>` : ""}
         ${isO ? `<table><thead><tr><th>Product</th><th class="n hide-s">Gewicht</th><th class="n">kcal</th><th class="n hide-s">E / K / V</th><th class="n">Deel</th></tr></thead>
           <tbody>${rs.map((r) => `<tr class="l${state.selRegelId === r.id ? " sel" : ""}${r.uit ? " uit" : ""}" data-r="${r.id}" tabindex="0">
-            <td><i class="st" style="background:${KL[r.status] || "var(--k)"}"></i>${esc(r.naam)}${r.foto_pad ? " 📷" : ""}</td>
+            <td><i class="st-dot" style="background:${KL[r.status] || "var(--k)"}"></i>${esc(r.naam)}${r.foto_pad ? " 📷" : ""}</td>
             <td class="n hide-s">${r.gewicht_g ? nf(r.gewicht_g) + " g" : "–"}</td>
             <td class="n">${nf(totMacro(r, "kcal"))}</td>
             <td class="n hide-s">${nf(totMacro(r, "eiwit"))} / ${nf(totMacro(r, "kh"))} / ${nf(totMacro(r, "vet"))}</td>
             <td class="n">${r.hand_toegevoegd ? "portie " : ""}${nf(r.effectief_deel_pct)} %</td>
           </tr>`).join("")}</tbody></table>` : ""}
-        ${isO && b.heeft_upload ? `<div class="bon-act"><button class="btn sec2" data-hv="${b.id}" style="min-height:36px;padding:6px 12px;font-size:13px">Opnieuw verwerken</button></div>` : ""}
+        ${isO && (b.heeft_upload || (b.soort === "maaltijd" && rs.length)) ? `<div class="bon-act">
+          ${b.soort === "maaltijd" && rs.length ? `<button class="btn sec2 klein" data-sj="${b.id}">Opslaan als vaste maaltijd</button>` : ""}
+          ${b.heeft_upload ? `<button class="btn sec2 klein" data-hv="${b.id}">Opnieuw verwerken</button>` : ""}</div>` : ""}
       </article>`;
     }).join("");
   }
@@ -198,12 +285,19 @@
     const { bon, regel: r } = hit;
     const velden = [
       ["kcal", "kcal"], ["eiwit", "Eiwit (g)"], ["kh", "Koolhydraten (g)"],
-      ["suiker", "waarvan suikers (g)"], ["vet", "Vet (g)"], ["vezel", "Vezels (g)"], ["zout", "Zout (g)"]
+      ["suiker", "waarvan suikers (g)"], ["vet", "Vet (g)"], ["verzadigd", "waarvan verzadigd (g)"],
+      ["vezel", "Vezels (g)"], ["zout", "Zout (g)"]
     ];
+    const HERK = { geheugen: "uit je productgeheugen", geheugen_fuzzy: "bijna gelijke bonnaam", nieuw: "nieuw, door de AI ingeschat",
+      sjabloon: "vaste maaltijd", barcode: "barcode", etiket: "etiketfoto", hand: "door jou ingevuld", ai: "door de AI ingeschat" };
     $("ed").innerHTML = `
-      <div class="sub">${esc(bon.winkel)} · ${esc(bon.datum)} · bron: ${esc(r.voedingsbron)}</div>
+      <div class="sub">${esc(bon.winkel)} · ${esc(bon.datum)} · bron: ${esc(r.voedingsbron)}${r.herkomst ? " · " + esc(HERK[r.herkomst] || r.herkomst) : ""}</div>
       <h2>${esc(r.naam)}</h2>
-      ${r.status === "gok" && r.reden ? `<div class="reden">Reden gok: ${esc(r.reden)}</div>` : ""}
+      ${r.bonnaam && r.bonnaam !== r.naam ? `<div class="sub">Op de bon: <code>${esc(r.bonnaam)}</code></div>` : ""}
+      ${r.herkomst === "geheugen_fuzzy" && r.status === "gok" ? `<div class="vraag">${esc(r.reden)}
+          <div class="acts"><button class="btn klein" id="fzJa">Ja, klopt</button><button class="btn sec2 klein" id="fzNee">Nee, ander product</button></div></div>`
+        : (r.status === "gok" && r.reden ? `<div class="reden">Gok: ${esc(r.reden)}</div>` : "")}
+      ${r.product_id ? `<div style="margin-top:6px"><button class="link" id="naarProduct" data-pid="${r.product_id}">Product bekijken in je productgeheugen</button></div>` : ""}
       <div class="foto">
         <div class="ph" id="ph">${r.foto_pad ? `<img alt="" src="api/regel/${r.id}/foto?t=${Date.now()}">` : "+"}</div>
         <div>
@@ -223,6 +317,7 @@
       </div>
       <div class="sec">Voedingswaarde per 100 g</div>
       <div class="fg">${velden.map(([k, lbl]) => `<label>${lbl}<input data-k="${k}" type="number" step="0.1" inputmode="decimal" value="${r[k]}"></label>`).join("")}</div>
+      <label class="check"><input type="checkbox" id="f_leer" checked>Onthoud dit voor de volgende keer (ook het gewicht)</label>
       <div class="res" id="res"></div>
       <div class="acts">
         <button class="btn" id="opsl">Opslaan</button>
@@ -274,7 +369,34 @@
 
   document.addEventListener("click", async (ev) => {
     const t = ev.target;
+    if (t.id === "tabB") { toonTab("bonnen"); return; }
+    if (t.id === "tabP") { toonTab("producten"); return; }
     if (t.id === "nieuwM" || t.id === "snM") { openMaaltijd(); return; }
+    const wk = t.closest("[data-wk]");
+    if (wk) { state.weekVan = plusDagen(state.weekVan, Number(wk.dataset.wk)); state.dag = null; await laadAlles(); return; }
+    const dk = t.closest("[data-dag]");
+    if (dk) { state.dag = dk.dataset.dag || null; await laadAlles(); return; }
+    const post = t.closest("[data-post]");
+    if (post) {
+      state.selRegelId = Number(post.dataset.post);
+      state.openBonnen.add(Number(post.dataset.pb));
+      renderLijst(); renderEditor();
+      $("ed").scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    if (t.id === "naarProduct") { toonTab("producten"); window.BV.openProduct(Number(t.dataset.pid)); return; }
+    if (t.dataset.sj) { state.sjBon = Number(t.dataset.sj); $("sjNaam").value = ""; $("dlgSj").classList.add("on"); setTimeout(() => $("sjNaam").focus(), 50); return; }
+    if (t.id === "sjX" || t.id === "dlgSj") { $("dlgSj").classList.remove("on"); return; }
+    if (t.id === "sjOk") {
+      const naam = $("sjNaam").value.trim();
+      if (!naam) { toast("Geef de maaltijd een naam"); return; }
+      try {
+        await api(`api/bon/${state.sjBon}/sjabloon`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ naam }) });
+        $("dlgSj").classList.remove("on");
+        toast("Vaste maaltijd opgeslagen");
+      } catch (e) { toast(e.message); }
+      return;
+    }
     if (t.id === "nieuwB" || t.id === "snB") { openBon(); return; }
     if (t.id === "mx" || t.id === "dlg") { $("dlg").classList.remove("on"); return; }
     if (t.id === "bx" || t.id === "dlgBon") { $("dlgBon").classList.remove("on"); return; }
@@ -359,6 +481,7 @@
         categorie: $("f_c").value,
         deel_pct: Number($("f_d").value),
         dagen: Number($("f_dur").value) || null,
+        voor_volgende_keer: $("f_leer").checked,
       };
       document.querySelectorAll("[data-k]").forEach((i) => { body[i.dataset.k] = Number(i.value) || 0; });
       await api(`api/regel/${r.id}`, {
@@ -366,7 +489,13 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      toast("Opgeslagen (status: hand)");
+      toast($("f_leer").checked ? "Opgeslagen en onthouden" : "Opgeslagen");
+      await laadAlles();
+    } else if (t.id === "fzJa" || t.id === "fzNee") {
+      await api(`api/regel/${r.id}/bevestig_product`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ klopt: t.id === "fzJa" }),
+      });
+      toast(t.id === "fzJa" ? "Bevestigd, deze bonnaam wordt onthouden" : "Pas de regel aan en sla op, dan leert de app het juiste product");
       await laadAlles();
     } else if (t.id === "uit") {
       await api(`api/regel/${r.id}`, {
@@ -440,9 +569,11 @@
     if (ev.key === "Escape") {
       $("dlg").classList.remove("on");
       $("dlgBon").classList.remove("on");
+      $("dlgSj").classList.remove("on");
     }
   });
 
   checkOpenActie();
-  laadAlles().catch((e) => toast(e.message));
+  if (/\/producten\/?$/.test(location.pathname) || location.hash === "#producten") toonTab("producten");
+  else laadAlles().catch((e) => toast(e.message));
 })();

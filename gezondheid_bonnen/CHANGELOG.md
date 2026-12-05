@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.0
+- **Productgeheugen**: basisproducten (zonder merk, NEVO) met merkvarianten (merk, of huismerk van één winkel), bonnamen per winkel, prijzen en bron per product.
+- Bonregels eerst uit het geheugen (exacte bonnaam, daarna bijna gelijk of dezelfde barcode); alleen onbekende regels gaan via NEVO/OFF en worden daarna onthouden.
+- Bon helemaal bekend en som klopt: verwerking zonder taalmodel.
+- Bron-rangorde: jij > etiket/barcode > Antigravity > NEVO > lokale AI. Een lagere bron overschrijft nooit een hogere.
+- Correcties in de bon-editor worden onthouden ("Onthoud dit voor de volgende keer").
+- Maaltijden: eerst het geheugen, merk genoemd = die variant; dezelfde omschrijving 2x met dezelfde onderdelen wordt een vaste maaltijd. Knop "Opslaan als vaste maaltijd".
+- Maaltijdfoto: kleiner beeld (768 px), maximale antwoordlengte en 5 minuten per foto. Lukt het niet, dan rekent de app met je tekst of zet de maaltijd op nakijken met een duidelijke melding (geen "Timed out" meer).
+- Verzadigd vet toegevoegd (NEVO, Open Food Facts, etiket), ook als attribuut `verzadigd` op `sensor.voeding_kcal_vandaag`.
+- Nieuw tabblad **Producten** met filters (categorie, lokale AI, Antigravity, mogelijk dubbel, alleen ik), productkaart, samenvoegen, CSV-export en controleronde-API voor Antigravity.
+- **Filter per dag**: weekstrook met kcal per dag, en per dag wat er meetelt.
+- Hele app in de stijl van het dashboard; nachtmodus volgt `input_boolean.dashboard_nachtmodus`.
+- Foto's en bonnen blijven altijd 30 dagen bewaard (ook na verwerking), daarna worden ze verwijderd.
+- Database-migratie naar schema 2 gebeurt automatisch bij de eerste start, met vooraf een kopie `bonnen_voor_schema2.db` in `/data`.
+
 ## 0.3.3
 - Eerste versie in de GitHub-repository (code gelijk aan lokale 0.3.2).
 - NEVO-bestand niet meer in het image: wordt gelezen uit `/share/gezondheid/nevo/NEVO2025_v9.0.csv`.

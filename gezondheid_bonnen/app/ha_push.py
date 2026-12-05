@@ -6,7 +6,7 @@ import threading
 import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta
-from typing import Any, Dict, List
+from typing import Optional, Any, Dict, List
 
 from .duur import _inname_voor_dag, _laad_regels_met_bon, _parse_datum
 
@@ -48,6 +48,19 @@ def _get_supervisor_token() -> str:
         except OSError:
             pass
     return ""
+
+
+def lees_state(entity_id: str) -> Optional[str]:
+    """Lees de status van één entiteit via de Supervisor (bijv. de nachtmodus van het dashboard)."""
+    token = _get_supervisor_token()
+    if not token:
+        return None
+    req = urllib.request.Request(f"{SUPERVISOR_STATES_URL}/{entity_id}", headers={"Authorization": f"Bearer {token}"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return str(json.loads(resp.read().decode("utf-8")).get("state"))
+    except Exception:
+        return None
 
 
 def push_naar_ha() -> bool:
@@ -99,6 +112,7 @@ def push_naar_ha() -> bool:
                         "kh": dag_nu["kh"],
                         "suiker": dag_nu["suiker"],
                         "vet": dag_nu["vet"],
+                        "verzadigd": dag_nu.get("verzadigd", 0.0),
                         "vezel": dag_nu["vezel"],
                         "zout": dag_nu["zout"],
                         "aantal_bonnen_actief": len(actieve_bonnen),

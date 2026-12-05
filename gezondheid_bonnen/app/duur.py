@@ -38,6 +38,9 @@ VASTE_STANDAARDEN: Dict[str, int] = {
 }
 
 
+MACROS = ("kcal", "eiwit", "kh", "suiker", "vet", "verzadigd", "vezel", "zout")
+
+
 def _parse_datum(s: str) -> Optional[date]:
     if not s:
         return None
@@ -132,7 +135,7 @@ def _inname_voor_dag(
     duren: Dict[int, int],
     standaard_deel: float,
 ) -> Dict[str, float]:
-    som = {"kcal": 0.0, "eiwit": 0.0, "kh": 0.0, "suiker": 0.0, "vet": 0.0, "vezel": 0.0, "zout": 0.0}
+    som = {k: 0.0 for k in MACROS}
     for r in rijen:
         if r["uit"]:
             continue
@@ -147,14 +150,14 @@ def _inname_voor_dag(
             deel = effectief_deel(r, standaard_deel) / 100.0
             factor = (r["gewicht_g"] / 100.0) * deel / dagen
             for k in som:
-                som[k] += (r[k] or 0.0) * factor
+                som[k] += (r.get(k) or 0.0) * factor
     return {k: round(v, 1) for k, v in som.items()}
 
 
 def weekoverzicht(van: date) -> Dict[str, Any]:
     rijen, duren, standaard_deel = _laad_regels_met_bon()
     dagen_lijst = []
-    totaal = {"kcal": 0.0, "eiwit": 0.0, "kh": 0.0, "suiker": 0.0, "vet": 0.0, "vezel": 0.0, "zout": 0.0}
+    totaal = {k: 0.0 for k in MACROS}
     for i in range(7):
         d = van + timedelta(days=i)
         dag_inname = _inname_voor_dag(d, rijen, duren, standaard_deel)
@@ -169,3 +172,29 @@ def weekoverzicht(van: date) -> Dict[str, Any]:
         "totaal": totaal,
         "per_dag": dagen_lijst,
     }
+
+
+def dag_detail(dag: date) -> Dict[str, Any]:
+    """Wat telt er mee op één dag: per regel de bijdrage, gesorteerd op kcal (voor het dagfilter)."""
+    rijen, duren, standaard_deel = _laad_regels_met_bon()
+    posten: List[Dict[str, Any]] = []
+    som = {k: 0.0 for k in MACROS}
+    for r in rijen:
+        if r["uit"]:
+            continue
+        start = _parse_datum(r["datum"])
+        dagen = duren.get(r["id"], 7)
+        if not start or dagen <= 0 or not (start <= dag < start + timedelta(days=dagen)):
+            continue
+        deel = effectief_deel(r, standaard_deel) / 100.0
+        factor = (r["gewicht_g"] / 100.0) * deel / dagen
+        bijdrage = {k: round((r.get(k) or 0.0) * factor, 1) for k in MACROS}
+        for k in som:
+            som[k] += (r.get(k) or 0.0) * factor
+        posten.append({
+            "regel_id": r["id"], "bon_id": r["bon_id"], "naam": r["naam"], "winkel": r["winkel"],
+            "bon_datum": r["datum"], "maaltijd": bool(r.get("hand_toegevoegd")), "dag_nr": (dag - start).days + 1,
+            "dagen": dagen, "deel_pct": round(deel * 100), "status": r["status"], **bijdrage,
+        })
+    posten.sort(key=lambda x: -x["kcal"])
+    return {"datum": dag.isoformat(), "totaal": {k: round(v, 1) for k, v in som.items()}, "posten": posten}

@@ -1,4 +1,4 @@
-"""FastAPI backend en statische UI voor Bonnen en voeding (fase 1b)."""
+"""FastAPI backend en statische UI voor Bonnen en voeding (met productgeheugen)."""
 import json
 import os
 import shutil
@@ -7,25 +7,28 @@ from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .db import UPLOADS_DIR, get_conn, get_instelling, init_db, ruim_uploads_op, set_instelling
-from .duur import effectief_deel, effectieve_dagen_map, weekoverzicht
-from .ha_push import start_ha_push_loop, trigger_push
+from . import geheugen
+from .db import FOTOS_DIR, UPLOADS_DIR, get_conn, get_instelling, init_db, set_instelling
+from .duur import dag_detail, effectief_deel, effectieve_dagen_map, weekoverzicht
+from .ha_push import lees_state, start_ha_push_loop, trigger_push
 from .verwerk import get_status, start_worker, voeg_toe_aan_wachtrij
-from .voeding import sla_product_op, zoek_off
+from .voeding import zoek_off
 
-app = FastAPI(title="Bonnen en voeding", version="0.3.2")
+VERSIE = "0.4.0"
+app = FastAPI(title="Bonnen en voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
-FOTOS_DIR = os.path.join(os.path.dirname(UPLOADS_DIR), "fotos")
+NACHTMODUS_ENTITY = os.environ.get("BONNEN_NACHTMODUS", "input_boolean.dashboard_nachtmodus")
 
 
 @app.on_event("startup")
 def _startup() -> None:
     os.makedirs(FOTOS_DIR, exist_ok=True)
     init_db()
+    geheugen.init_geheugen()
     start_worker()
     start_ha_push_loop()
 
@@ -39,6 +42,7 @@ class RegelPatch(BaseModel):
     kh: Optional[float] = None
     suiker: Optional[float] = None
     vet: Optional[float] = None
+    verzadigd: Optional[float] = None
     vezel: Optional[float] = None
     zout: Optional[float] = None
     deel_pct: Optional[float] = None
@@ -46,6 +50,7 @@ class RegelPatch(BaseModel):
     ean: Optional[str] = None
     artikelcode: Optional[str] = None
     uit: Optional[bool] = None
+    voor_volgende_keer: Optional[bool] = True
 
 
 class BonPatch(BaseModel):
@@ -242,6 +247,9 @@ def api_patch_bon(bon_id: int, body: BonPatch) -> Dict[str, Any]:
     return {"ok": True}
 
 
+MACRO_VELDEN = ("kcal", "eiwit", "kh", "suiker", "vet", "verzadigd", "vezel", "zout")
+
+
 @app.patch("/api/regel/{regel_id}")
 def api_patch_regel(regel_id: int, body: RegelPatch) -> Dict[str, Any]:
     with get_conn() as conn:
@@ -251,55 +259,70 @@ def api_patch_regel(regel_id: int, body: RegelPatch) -> Dict[str, Any]:
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Regel niet gevonden")
-        r = dict(row)
-        data = body.model_dump(exclude_unset=True)
-        velden = {
-            "naam": data.get("naam", r["naam"]),
-            "gewicht_g": data.get("gewicht_g", r["gewicht_g"]),
-            "categorie": data.get("categorie", r["categorie"]),
-            "kcal": data.get("kcal", r["kcal"]),
-            "eiwit": data.get("eiwit", r["eiwit"]),
-            "kh": data.get("kh", r["kh"]),
-            "suiker": data.get("suiker", r["suiker"]),
-            "vet": data.get("vet", r["vet"]),
-            "vezel": data.get("vezel", r["vezel"]),
-            "zout": data.get("zout", r["zout"]),
-            "deel_pct": data.get("deel_pct", r["deel_pct"]),
-            "dagen": data.get("dagen", r["dagen"]),
-            "ean": data.get("ean", r["ean"]),
-            "artikelcode": data.get("artikelcode", r["artikelcode"]),
-            "uit": int(data["uit"]) if "uit" in data else r["uit"],
-        }
+    r = dict(row)
+    data = body.model_dump(exclude_unset=True)
+    leer = bool(data.pop("voor_volgende_keer", True))
+    velden = {k: data.get(k, r.get(k)) for k in (
+        "naam", "gewicht_g", "categorie", *MACRO_VELDEN, "deel_pct", "dagen", "ean", "artikelcode"
+    )}
+    velden["uit"] = int(data["uit"]) if "uit" in data else r["uit"]
+    alleen_verdeling = set(data) <= {"deel_pct", "dagen", "uit"}
+    pid = r.get("product_id")
+    if not alleen_verdeling:
+        pid = geheugen.leer_van_regel(r, velden, leer_gewicht=leer) or pid
+    with get_conn() as conn:
         conn.execute(
-            """
+            f"""
             UPDATE regels SET
-                naam = ?, gewicht_g = ?, categorie = ?,
-                kcal = ?, eiwit = ?, kh = ?, suiker = ?, vet = ?, vezel = ?, zout = ?,
-                deel_pct = ?, dagen = ?, ean = ?, artikelcode = ?, uit = ?,
-                status = 'hand', reden = '', voedingsbron = 'hand'
+                naam = ?, gewicht_g = ?, categorie = ?, {", ".join(f"{k} = ?" for k in MACRO_VELDEN)},
+                deel_pct = ?, dagen = ?, ean = ?, artikelcode = ?, uit = ?, product_id = ?
+                {", status = 'hand', reden = '', voedingsbron = 'hand'" if not alleen_verdeling else ""}
             WHERE id = ?
             """,
             (
-                velden["naam"], velden["gewicht_g"], velden["categorie"],
-                velden["kcal"], velden["eiwit"], velden["kh"], velden["suiker"],
-                velden["vet"], velden["vezel"], velden["zout"],
-                velden["deel_pct"], velden["dagen"], velden["ean"], velden["artikelcode"], velden["uit"],
+                velden["naam"], velden["gewicht_g"], velden["categorie"], *[velden[k] or 0 for k in MACRO_VELDEN],
+                velden["deel_pct"], velden["dagen"], velden["ean"], velden["artikelcode"], velden["uit"], pid,
                 regel_id,
             ),
         )
-    sla_product_op(
-        naam=velden["naam"],
-        winkel=r["winkel"],
-        categorie=velden["categorie"],
-        gewicht_g=float(velden["gewicht_g"] or 0),
-        macro={k: float(velden[k] or 0) for k in ("kcal", "eiwit", "kh", "suiker", "vet", "vezel", "zout")},
-        voedingsbron="hand",
-        ean=velden["ean"],
-        artikelcode=velden["artikelcode"],
-    )
-    ruim_uploads_op()
     trigger_push()
-    return {"ok": True, "status": "hand"}
+    return {"ok": True, "status": "hand" if not alleen_verdeling else r["status"], "product_id": pid}
+
+
+class BevestigProduct(BaseModel):
+    klopt: bool
+    product_id: Optional[int] = None
+
+
+@app.post("/api/regel/{regel_id}/bevestig_product")
+def api_bevestig_product(regel_id: int, body: BevestigProduct) -> Dict[str, Any]:
+    """Herkenning bij een bijna gelijke bonnaam bevestigen, of een ander product kiezen."""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT r.*, b.winkel, b.datum FROM regels r JOIN bonnen b ON b.id = r.bon_id WHERE r.id = ?", (regel_id,)
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Regel niet gevonden")
+    r = dict(row)
+    pid = r["product_id"] if body.klopt else body.product_id
+    p = geheugen.product(pid)
+    if not p:
+        with get_conn() as conn:
+            conn.execute("UPDATE regels SET status='gok', reden='kies of verbeter het product', herkomst='nieuw' WHERE id=?",
+                         (regel_id,))
+        return {"ok": True, "product": None}
+    if r.get("bonnaam") and p["niveau"] == "variant":
+        geheugen.koppel_bonnaam(p["id"], r["winkel"], r["bonnaam"])
+    m = {k: float(p.get(k) or 0) for k in MACRO_VELDEN}
+    gewicht = float(p.get("gewicht_g") or 0) * max(1, int(r["aantal"] or 1)) or r["gewicht_g"]
+    with get_conn() as conn:
+        conn.execute(
+            f"""UPDATE regels SET product_id=?, naam=?, gewicht_g=?, {", ".join(f"{k}=?" for k in MACRO_VELDEN)},
+                   status='ok', reden='', herkomst='geheugen' WHERE id=?""",
+            (p["id"], p["naam"], gewicht, *m.values(), regel_id),
+        )
+    trigger_push()
+    return {"ok": True, "product": p}
 
 
 @app.post("/api/regel/{regel_id}/off")
@@ -316,17 +339,19 @@ def api_regel_off(regel_id: int) -> Dict[str, Any]:
     with get_conn() as conn:
         conn.execute(
             """
-            UPDATE regels SET kcal=?, eiwit=?, kh=?, suiker=?, vet=?, vezel=?, zout=?,
+            UPDATE regels SET kcal=?, eiwit=?, kh=?, suiker=?, vet=?, verzadigd=?, vezel=?, zout=?,
                               voedingsbron='OFF', status=?, reden=?, ean=?
             WHERE id = ?
             """,
             (
                 macro["kcal"], macro["eiwit"], macro["kh"], macro["suiker"],
-                macro["vet"], macro["vezel"], macro["zout"],
+                macro["vet"], macro.get("verzadigd", 0), macro["vezel"], macro["zout"],
                 status, reden, gevonden_ean or row["ean"], regel_id,
             ),
         )
-    ruim_uploads_op()
+    if row["product_id"]:
+        bron = "barcode" if (status == "ok" and (gevonden_ean or row["ean"])) else "ai_nuc"
+        geheugen.werk_bij(row["product_id"], dict(macro), bron)
     trigger_push()
     return {"ok": True, "macro": macro, "status": status}
 
@@ -360,11 +385,209 @@ def api_put_instellingen(body: InstellingenPut) -> Dict[str, Any]:
     return {"ok": True, "standaard_deel_pct": val}
 
 
+# ------------------------------------------------------------------------------------------
+# Dag, thema
+# ------------------------------------------------------------------------------------------
+
+@app.get("/api/dag")
+def api_dag(datum: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    try:
+        d = datetime.strptime(datum, "%Y-%m-%d").date() if datum else date.today()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Ongeldige datum (gebruik JJJJ-MM-DD)")
+    return dag_detail(d)
+
+
+@app.get("/api/thema")
+def api_thema() -> Dict[str, Any]:
+    state = lees_state(NACHTMODUS_ENTITY)
+    return {"nacht": None if state is None else state == "on", "bron": NACHTMODUS_ENTITY if state is not None else "browser",
+            "versie": VERSIE}
+
+
+# ------------------------------------------------------------------------------------------
+# Productgeheugen
+# ------------------------------------------------------------------------------------------
+
+@app.get("/api/producten")
+def api_producten(
+    categorie: str = Query(default=""),
+    ai: str = Query(default=""),
+    dubbel: bool = Query(default=False),
+    alleen_ik: bool = Query(default=False),
+    q: str = Query(default=""),
+) -> Dict[str, Any]:
+    return geheugen.lijst(categorie=categorie, ai=ai, dubbel=dubbel, alleen_ik=alleen_ik, q=q)
+
+
+@app.get("/api/producten/stats")
+def api_producten_stats() -> Dict[str, Any]:
+    return geheugen.stats()
+
+
+@app.get("/api/producten.csv")
+def api_producten_csv() -> Response:
+    return Response(
+        content=geheugen.csv_export().encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="producten_{date.today().isoformat()}.csv"'},
+    )
+
+
+@app.get("/api/producten/controle_export")
+def api_controle_export() -> Dict[str, Any]:
+    return geheugen.controle_export()
+
+
+class ControleImport(BaseModel):
+    producten: List[Dict[str, Any]]
+
+
+@app.post("/api/producten/controle_import")
+def api_controle_import(body: ControleImport) -> Dict[str, Any]:
+    uit = geheugen.controle_import(body.producten)
+    trigger_push()
+    return uit
+
+
+def _product_of_404(pid: int) -> Dict[str, Any]:
+    p = geheugen.product(pid)
+    if not p:
+        raise HTTPException(status_code=404, detail="Product niet gevonden")
+    return p
+
+
+@app.get("/api/product/{pid}")
+def api_product(pid: int) -> Dict[str, Any]:
+    p = _product_of_404(pid)
+    basis_id = p["id"] if p["niveau"] == "basis" else p["basis_id"]
+    for b in geheugen.lijst()["basis"]:
+        if b["id"] == basis_id:
+            if p["niveau"] == "basis":
+                return b
+            for v in b.get("varianten", []):
+                if v["id"] == pid:
+                    v["basis"] = {k: b[k] for k in ("id", "naam", "categorie", "subcategorie", "soort", "portie_g",
+                                                    "portie_tekst", "deel_pct", "effectief_deel_pct")}
+                    return v
+    return p
+
+
+class ProductPut(BaseModel):
+    velden: Dict[str, Any]
+    regels_bijwerken: bool = True
+
+
+@app.put("/api/product/{pid}")
+def api_put_product(pid: int, body: ProductPut) -> Dict[str, Any]:
+    _product_of_404(pid)
+    toegestaan = {"naam", "merk", "winkel", "categorie", "subcategorie", "soort", "gewicht_g", "portie_g",
+                  "portie_tekst", "deel_pct", "ean", "artikelcode", "basis_id", *MACRO_VELDEN}
+    velden = {k: v for k, v in body.velden.items() if k in toegestaan}
+    gewijzigd = geheugen.werk_bij(pid, velden, "hand", forceer=True)
+    macro = {k: velden[k] for k in MACRO_VELDEN if k in velden}
+    if body.regels_bijwerken and macro:
+        with get_conn() as conn:
+            conn.execute(
+                f"UPDATE regels SET {', '.join(f'{k} = ?' for k in macro)}, voedingsbron='hand', status='hand', reden='' "
+                "WHERE product_id = ?",
+                (*[float(v or 0) for v in macro.values()], pid),
+            )
+        trigger_push()
+    return {"ok": True, "gewijzigd": gewijzigd, "product": geheugen.product(pid)}
+
+
+@app.post("/api/product/{pid}/bevestig_ai")
+def api_bevestig_ai(pid: int) -> Dict[str, Any]:
+    _product_of_404(pid)
+    geheugen.bevestig_ai(pid)
+    return {"ok": True}
+
+
+@app.post("/api/product/{pid}/controle")
+def api_vraag_controle(pid: int) -> Dict[str, Any]:
+    _product_of_404(pid)
+    with get_conn() as conn:
+        conn.execute("UPDATE producten SET controle_gevraagd = 1 WHERE id = ?", (pid,))
+    return {"ok": True}
+
+
+@app.post("/api/product/{pid}/gemiddelde")
+def api_gemiddelde(pid: int) -> Dict[str, Any]:
+    p = _product_of_404(pid)
+    if p["niveau"] != "basis":
+        raise HTTPException(status_code=400, detail="Alleen voor een basisproduct")
+    return {"ok": True, "waarden": geheugen.gemiddelde_van_varianten(pid)}
+
+
+class BonnaamPost(BaseModel):
+    winkel: str
+    naam: str
+
+
+@app.post("/api/product/{pid}/bonnaam")
+def api_bonnaam_toevoegen(pid: int, body: BonnaamPost) -> Dict[str, Any]:
+    _product_of_404(pid)
+    if not geheugen.koppel_bonnaam(pid, body.winkel.strip(), body.naam.strip()):
+        raise HTTPException(status_code=400, detail="Kan niet: huismerk van een andere winkel, of bonnaam hoort al bij een ander product")
+    return {"ok": True}
+
+
+@app.delete("/api/bonnaam/{bid}")
+def api_bonnaam_weg(bid: int) -> Dict[str, Any]:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM bonnamen WHERE id = ?", (bid,))
+    return {"ok": True}
+
+
+class Samenvoegen(BaseModel):
+    houd: int
+    weg: int
+
+
+@app.post("/api/producten/samenvoegen")
+def api_samenvoegen(body: Samenvoegen) -> Dict[str, Any]:
+    try:
+        p = geheugen.samenvoegen(body.houd, body.weg)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    trigger_push()
+    return {"ok": True, "product": p}
+
+
+class GeenDubbel(BaseModel):
+    ander: int
+
+
+@app.post("/api/product/{pid}/geen_dubbel")
+def api_geen_dubbel(pid: int, body: GeenDubbel) -> Dict[str, Any]:
+    geheugen.geen_dubbel(pid, body.ander)
+    return {"ok": True}
+
+
+class SjabloonPost(BaseModel):
+    naam: str
+
+
+@app.post("/api/bon/{bon_id}/sjabloon")
+def api_sjabloon(bon_id: int, body: SjabloonPost) -> Dict[str, Any]:
+    """Maaltijd opslaan als vaste maaltijd: dezelfde omschrijving geeft voortaan meteen deze onderdelen."""
+    with get_conn() as conn:
+        regels = conn.execute("SELECT product_id, gewicht_g FROM regels WHERE bon_id = ? AND product_id IS NOT NULL",
+                              (bon_id,)).fetchall()
+    if not regels:
+        raise HTTPException(status_code=400, detail="Deze maaltijd heeft nog geen herkende onderdelen")
+    s = geheugen.registreer_combinatie(body.naam, [{"product_id": r["product_id"], "gram": r["gewicht_g"]} for r in regels],
+                                       forceer=True)
+    return {"ok": True, "sjabloon": s}
+
+
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
 @app.get("/")
 @app.get("/maaltijd")
 @app.get("/bon")
+@app.get("/producten")
 def index() -> FileResponse:
     return FileResponse(os.path.join(STATIC_DIR, "index.html"))
