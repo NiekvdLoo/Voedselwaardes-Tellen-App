@@ -1,0 +1,34 @@
+# Privacy: alleen code in deze repository.
+# Nooit: bonnen, foto's, databases, NEVO, secrets.
+.env
+.env.*
+*.env
+secrets.yaml
+*token*
+*.db
+*.db-*
+*.sqlite*
+data/
+uploads/
+**/data/
+**/uploads/
+backup*/
+*.csv
+*.xlsx
+*.pdf
+*.jpg
+*.jpeg
+*.png
+*.heic
+*.webp
+*.mp4
+*.zip
+RESULTAAT_*.md
+screenshots/
+__pycache__/
+*.pyc
+.venv/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

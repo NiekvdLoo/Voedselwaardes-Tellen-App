@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bonnen en voeding</title>
+<script>
+  // Zorg dat relatieve paden (static/* en api/*) ook werken op /maaltijd en /bon
+  if (/\/(maaltijd|bon)\/?$/.test(location.pathname)) {
+    const base = document.createElement("base");
+    base.href = location.pathname.replace(/\/(maaltijd|bon)\/?$/, "/");
+    document.head.appendChild(base);
+  }
+</script>
+<link rel="stylesheet" href="static/app.css">
+</head>
+<body>
+<div class="top">
+  <h1>Bonnen en voeding</h1>
+  <button class="alt" id="nieuwM">+ Maaltijd / snack</button>
+  <button id="nieuwB">+ Bon toevoegen</button>
+</div>
+
+<div class="wrap">
+  <div class="snelknoppen" aria-label="Snelknoppen">
+    <button class="btn" id="snM">+ Maaltijd / snack</button>
+    <button class="btn sec2" id="snB">+ Bon</button>
+  </div>
+
+  <section class="week" aria-label="Deze week">
+    <div>
+      <div class="sub" id="weekLabel">Deze week · mijn deel, verspreid over hoe lang producten meegaan</div>
+      <div class="big" id="kcal">0<small>kcal</small></div>
+      <div class="sub" id="perdag">≈ 0 kcal per dag over 7 dagen</div>
+      <div class="deel">
+        <label for="deel">Mijn deel van de boodschappen (alleen bonnen)</label>
+        <input type="range" id="deel" min="0" max="100" step="5" value="50">
+        <b id="deelv" class="num">50 %</b>
+      </div>
+    </div>
+    <div class="macros" id="macros"></div>
+  </section>
+
+  <div class="filters" role="group" aria-label="Filters">
+    <span id="winkels"></span>
+    <button class="chip" id="onzeker" aria-pressed="false">Voor controleronde</button>
+    <button class="chip" id="nakijken" aria-pressed="false">Nakijken</button>
+    <input class="zoek" id="zoek" type="search" placeholder="Zoek product, barcode of artikelcode">
+  </div>
+
+  <div class="leg">
+    <span><i class="st" style="background:var(--g)"></i>zeker (NEVO / cache / barcode / etiket)</span>
+    <span><i class="st" style="background:var(--k)"></i>NUC twijfelt, gaat naar controleronde</span>
+    <span><i class="st" style="background:var(--v)"></i>handmatig aangepast</span>
+  </div>
+
+  <div class="main">
+    <div id="lijst"></div>
+    <aside class="ed" id="ed" aria-live="polite"></aside>
+  </div>
+
+  <div class="onder">
+    <div class="kop" id="kop"></div>
+    <details class="acc" id="acc">
+      <summary>Hoe goed doet de NUC het? <b id="accs">nog geen controlerondes</b></summary>
+      <div class="sub" style="padding-bottom:12px">Nog geen controlerondes uitgevoerd (wordt toegevoegd in fase 1d).</div>
+    </details>
+  </div>
+
+  <p class="note">Bron: NEVO-online 2025 v9.0, RIVM · Lokale verwerking via Ollama (qwen3:4b &amp; qwen2.5vl:3b)</p>
+</div>
+
+<!-- Pop-up: Maaltijd / snack -->
+<div class="dlg" id="dlg" role="dialog" aria-modal="true" aria-labelledby="dt">
+  <div class="box">
+    <h2 id="dt">Wat heb je gegeten?</h2>
+    <div class="sub">Een paar woorden en een foto is genoeg. De AI vult de rest in, jij kijkt het alleen na.</div>
+    <textarea id="mt" placeholder="Bijv. pizza margherita helemaal op, en een blikje cola"></textarea>
+    <div class="soort">
+      <label for="p1"><span>🍽️</span>Eten</label><input id="p1" data-s="Eten" type="file" accept="image/*" capture="environment" multiple hidden>
+      <label for="p2"><span>📋</span>Menu</label><input id="p2" data-s="Menu" type="file" accept="image/*" capture="environment" multiple hidden>
+      <label for="p3"><span>▥</span>Barcode</label><input id="p3" data-s="Barcode" type="file" accept="image/*" capture="environment" multiple hidden>
+      <label for="p4"><span>🏷️</span>Etiket</label><input id="p4" data-s="Etiket" type="file" accept="image/*" capture="environment" multiple hidden>
+    </div>
+    <div class="thumbs" id="th"></div>
+    <div class="rij">
+      <span>Portie:</span>
+      <button class="chip" data-por="100" aria-pressed="true">Alles</button>
+      <button class="chip" data-por="50" aria-pressed="false">Half</button>
+      <button class="chip" data-por="25" aria-pressed="false">Kwart</button>
+    </div>
+    <div class="sub" style="margin-top:10px">De NUC verwerkt dit lokaal. Twijfelgevallen gaan naar de controleronde.</div>
+    <div class="acts">
+      <button class="btn" id="mok">Verwerken</button>
+      <button class="btn sec2" id="mx">Annuleren</button>
+    </div>
+  </div>
+</div>
+
+<!-- Pop-up: Bon toevoegen -->
+<div class="dlg" id="dlgBon" role="dialog" aria-modal="true" aria-labelledby="dbt">
+  <div class="box">
+    <h2 id="dbt">Bon toevoegen</h2>
+    <div class="sub">Eén bon per foto. Digitale bonnen (PDF/screenshot) worden direct gelezen; bonfoto's via het lokale visiemodel.</div>
+    <div class="rij" style="margin-top:14px">
+      <button class="chip" data-bsoort="foto_bon" aria-pressed="true">Foto van bon</button>
+      <button class="chip" data-bsoort="digitaal" aria-pressed="false">Digitale bon (PDF / screenshot)</button>
+    </div>
+    <div class="acts" style="margin-top:16px">
+      <button class="btn" id="bKies">Kies bestand of camera</button>
+      <button class="btn sec2" id="bx">Annuleren</button>
+    </div>
+    <input id="bonUpload" type="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" multiple hidden>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+<script src="static/app.js"></script>
+</body>
+</html>

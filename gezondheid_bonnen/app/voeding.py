@@ -1,0 +1,340 @@
+"""Voedingswaarden zoeken: Cache -> NEVO 2025 v9.0 -> Open Food Facts -> Categoriegemiddelde."""
+import csv
+import json
+import os
+import re
+import threading
+import time
+import urllib.parse
+import urllib.request
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+from rapidfuzz import fuzz
+
+from .db import get_conn, norm_naam
+
+# NEVO staat NIET in de repository (licentievoorwaarden RIVM). Het bestand staat op de NUC in /share.
+_NEVO_KANDIDATEN = [
+    os.environ.get("BONNEN_NEVO", ""),
+    "/share/gezondheid/nevo/NEVO2025_v9.0.csv",
+    os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "NEVO2025_v9.0.csv"),
+]
+NEVO_PAD = next((p for p in _NEVO_KANDIDATEN if p and os.path.isfile(p)), _NEVO_KANDIDATEN[1])
+
+# Gemiddelden per 100 g als laatste redmiddel (altijd status='gok', bron='categorie')
+CATEGORIE_GEMIDDELDEN: Dict[str, Dict[str, float]] = {
+    "Zuivel": {"kcal": 62, "eiwit": 4.0, "kh": 4.5, "suiker": 4.5, "vet": 3.0, "vezel": 0.0, "zout": 0.1},
+    "Brood": {"kcal": 245, "eiwit": 9.0, "kh": 45.0, "suiker": 3.0, "vet": 3.0, "vezel": 5.5, "zout": 1.0},
+    "Vlees": {"kcal": 175, "eiwit": 21.0, "kh": 0.5, "suiker": 0.0, "vet": 9.5, "vezel": 0.0, "zout": 0.8},
+    "Vis": {"kcal": 150, "eiwit": 20.0, "kh": 0.5, "suiker": 0.0, "vet": 7.5, "vezel": 0.0, "zout": 0.4},
+    "Eieren": {"kcal": 143, "eiwit": 12.6, "kh": 0.7, "suiker": 0.4, "vet": 9.5, "vezel": 0.0, "zout": 0.4},
+    "Groente/fruit": {"kcal": 45, "eiwit": 1.5, "kh": 8.0, "suiker": 5.5, "vet": 0.3, "vezel": 2.4, "zout": 0.02},
+    "Droog": {"kcal": 355, "eiwit": 11.0, "kh": 68.0, "suiker": 3.0, "vet": 3.0, "vezel": 5.0, "zout": 0.1},
+    "Beleg": {"kcal": 310, "eiwit": 18.0, "kh": 5.0, "suiker": 3.0, "vet": 24.0, "vezel": 1.0, "zout": 1.6},
+    "Suiker/meel/olie": {"kcal": 450, "eiwit": 3.0, "kh": 50.0, "suiker": 30.0, "vet": 25.0, "vezel": 1.0, "zout": 0.05},
+    "Kruiden": {"kcal": 250, "eiwit": 10.0, "kh": 40.0, "suiker": 5.0, "vet": 5.0, "vezel": 15.0, "zout": 2.0},
+    "Kruidenmix": {"kcal": 290, "eiwit": 8.0, "kh": 55.0, "suiker": 15.0, "vet": 4.0, "vezel": 6.0, "zout": 12.0},
+    "Sauzen": {"kcal": 220, "eiwit": 1.5, "kh": 14.0, "suiker": 10.0, "vet": 17.0, "vezel": 0.5, "zout": 1.8},
+    "Snack": {"kcal": 460, "eiwit": 6.0, "kh": 55.0, "suiker": 20.0, "vet": 24.0, "vezel": 3.0, "zout": 1.0},
+    "Drinken": {"kcal": 35, "eiwit": 0.2, "kh": 8.5, "suiker": 8.0, "vet": 0.0, "vezel": 0.0, "zout": 0.02},
+    "Maaltijd": {"kcal": 175, "eiwit": 8.0, "kh": 19.0, "suiker": 3.0, "vet": 7.0, "vezel": 2.0, "zout": 0.9},
+}
+
+GROEPEN_PER_CATEGORIE: Dict[str, Set[str]] = {
+    "Zuivel": {"Melk en melkproducten", "Kaas", "Vleesvervangers en zuivelvervangers"},
+    "Brood": {"Brood", "Gebak en koek"},
+    "Vlees": {"Vlees en gevogelte", "Vleeswaren", "Vleesvervangers en zuivelvervangers"},
+    "Vis": {"Vis, schaal- en schelpdieren"},
+    "Eieren": {"Eieren"},
+    "Groente/fruit": {"Groente", "Fruit", "Aardappelen en knolgewassen", "Peulvruchten"},
+    "Droog": {"Graanproducten en meelsoorten", "Peulvruchten", "Noten en zaden", "Brood"},
+    "Beleg": {"Kaas", "Vleeswaren", "Hartig broodbeleg", "Suiker, snoep, zoet beleg en zoete sauzen", "Noten en zaden"},
+    "Suiker/meel/olie": {"Vetten en oliën", "Suiker, snoep, zoet beleg en zoete sauzen", "Graanproducten en meelsoorten"},
+    "Kruiden": {"Kruiden en specerijen"},
+    "Kruidenmix": {"Kruiden en specerijen", "Soepen", "Hartige sauzen"},
+    "Sauzen": {"Hartige sauzen", "Suiker, snoep, zoet beleg en zoete sauzen"},
+    "Snack": {"Hartige snacks en zoutjes", "Gebak en koek", "Suiker, snoep, zoet beleg en zoete sauzen", "Noten en zaden"},
+    "Drinken": {"Niet-alcoholische dranken", "Alcoholische dranken", "Melk en melkproducten"},
+    "Maaltijd": {"Samengestelde gerechten", "Soepen", "Groente"},
+}
+
+MERKEN_RE = re.compile(
+    r"\b(albert heijn|ah|jumbo|lidl|aldi|dirk|milbona|pirkka|easy|deluxe|unox|hak|calve|knorr|maggi|ola|doritos|haribo|bio|biologisch)\b",
+    re.I,
+)
+INHOUD_RE = re.compile(r"\b\d+(?:[.,]\d+)?\s*(?:kg|g|gr|gram|ml|l|ltr|liter|cl|st|stuks?)\b", re.I)
+AFKORTINGEN = {
+    "mlts": "maaltijd",
+    "hv": "halfvolle",
+    "vv": "volle",
+    "zb": "zonnebloem",
+    "kipfil": "kipfilet",
+    "gesn": "gesneden",
+}
+
+_NEVO_DATA: List[Tuple[str, str, Dict[str, float]]] = []
+_NEVO_LOCK = threading.Lock()
+_OFF_LOCK = threading.Lock()
+_LAST_OFF_TS = 0.0
+
+
+def _num(val: Any) -> float:
+    if val is None or val == "":
+        return 0.0
+    if isinstance(val, (int, float)):
+        return float(val)
+    s = str(val).strip().replace(",", ".")
+    try:
+        return float(s)
+    except ValueError:
+        return 0.0
+
+
+def normaliseer_voor_nevo(naam: str) -> str:
+    s = (naam or "").lower()
+    s = MERKEN_RE.sub(" ", s)
+    s = INHOUD_RE.sub(" ", s)
+    s = re.sub(r"[.,/()]+", " ", s)
+    woorden = [AFKORTINGEN.get(w, w) for w in s.split()]
+    return " ".join(w for w in woorden if w)
+
+
+def _laad_nevo() -> List[Tuple[str, str, Dict[str, float]]]:
+    global _NEVO_DATA
+    if _NEVO_DATA:
+        return _NEVO_DATA
+    with _NEVO_LOCK:
+        if _NEVO_DATA:
+            return _NEVO_DATA
+        if not os.path.isfile(NEVO_PAD):
+            return []
+        rijen: List[Tuple[str, str, Dict[str, float]]] = []
+        with open(NEVO_PAD, "r", encoding="utf-8-sig", newline="") as f:
+            reader = csv.DictReader(f, delimiter="|")
+            for row in reader:
+                naam = (row.get("Voedingsmiddelnaam/Dutch food name") or "").strip()
+                syn = (row.get("Synoniem") or "").strip()
+                groep = (row.get("Voedingsmiddelgroep") or "").strip()
+                if not naam:
+                    continue
+                zoek = f"{naam} {syn}".strip().lower()
+                na_mg = _num(row.get("NA (mg)"))
+                macro = {
+                    "kcal": round(_num(row.get("ENERCC (kcal)")), 1),
+                    "eiwit": round(_num(row.get("PROT (g)")), 1),
+                    "kh": round(_num(row.get("CHO (g)")), 1),
+                    "suiker": round(_num(row.get("SUGAR (g)")), 1),
+                    "vet": round(_num(row.get("FAT (g)")), 1),
+                    "vezel": round(_num(row.get("FIBT (g)")), 1),
+                    "zout": round(na_mg * 2.5 / 1000.0, 2),
+                }
+                rijen.append((zoek, groep, macro))
+        _NEVO_DATA = rijen
+        return _NEVO_DATA
+
+
+def zoek_cache(naam: str, winkel: str) -> Optional[Dict[str, Any]]:
+    nn = norm_naam(naam)
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM producten WHERE naam_norm = ? AND lower(winkel) = lower(?)",
+            (nn, winkel or ""),
+        ).fetchone()
+        if row:
+            return dict(row)
+    return None
+
+
+def sla_product_op(
+    naam: str,
+    winkel: str,
+    categorie: str,
+    gewicht_g: float,
+    macro: Dict[str, float],
+    voedingsbron: str,
+    ean: str = "",
+    artikelcode: str = "",
+) -> None:
+    nn = norm_naam(naam)
+    if not nn:
+        return
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO producten (naam_norm, winkel, categorie, gewicht_g, kcal, eiwit, kh, suiker, vet, vezel, zout, voedingsbron, ean, artikelcode)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(naam_norm, winkel) DO UPDATE SET
+                categorie=excluded.categorie,
+                gewicht_g=excluded.gewicht_g,
+                kcal=excluded.kcal,
+                eiwit=excluded.eiwit,
+                kh=excluded.kh,
+                suiker=excluded.suiker,
+                vet=excluded.vet,
+                vezel=excluded.vezel,
+                zout=excluded.zout,
+                voedingsbron=excluded.voedingsbron,
+                ean=excluded.ean,
+                artikelcode=excluded.artikelcode
+            """,
+            (
+                nn,
+                winkel or "",
+                categorie,
+                gewicht_g,
+                macro["kcal"],
+                macro["eiwit"],
+                macro["kh"],
+                macro["suiker"],
+                macro["vet"],
+                macro["vezel"],
+                macro["zout"],
+                voedingsbron,
+                ean,
+                artikelcode,
+            ),
+        )
+
+
+def zoek_nevo(naam: str, categorie: str = "") -> Optional[Tuple[Dict[str, float], str, str]]:
+    """Fuzzy match op NEVO met normalisatie, groepscontrole en top-5 vergelijking."""
+    nevo = _laad_nevo()
+    if not nevo:
+        return None
+    q = normaliseer_voor_nevo(naam)
+    if not q:
+        return None
+    verwachte_groepen = GROEPEN_PER_CATEGORIE.get(categorie)
+    top: List[Tuple[float, Dict[str, float]]] = []
+    for zoek_naam, groep, macro in nevo:
+        s = float(fuzz.token_set_ratio(q, zoek_naam))
+        if verwachte_groepen and groep and groep != "Diversen" and groep not in verwachte_groepen:
+            s -= 15.0
+        if s >= 55.0:
+            top.append((s, macro))
+    if not top:
+        return None
+    top.sort(key=lambda x: x[0], reverse=True)
+    top5 = top[:5]
+    beste_score, beste_macro = top5[0]
+    if beste_score < 70.0:
+        return None
+    tweede_score = top5[1][0] if len(top5) > 1 else 0.0
+    if beste_score < 85.0 or (beste_score - tweede_score) < 5.0:
+        return beste_macro, "gok", f"NEVO-match onzeker (score {round(beste_score)})"
+    return beste_macro, "ok", ""
+
+
+def _off_wacht() -> None:
+    global _LAST_OFF_TS
+    with _OFF_LOCK:
+        nu = time.time()
+        verschil = nu - _LAST_OFF_TS
+        if verschil < 7.0:
+            time.sleep(7.0 - verschil)
+        _LAST_OFF_TS = time.time()
+
+
+def _off_macro(p: Dict[str, Any]) -> Optional[Dict[str, float]]:
+    nut = p.get("nutriments") or {}
+    kcal = nut.get("energy-kcal_100g")
+    if kcal is None:
+        return None
+    return {
+        "kcal": round(_num(kcal), 1),
+        "eiwit": round(_num(nut.get("proteins_100g")), 1),
+        "kh": round(_num(nut.get("carbohydrates_100g")), 1),
+        "suiker": round(_num(nut.get("sugars_100g")), 1),
+        "vet": round(_num(nut.get("fat_100g")), 1),
+        "vezel": round(_num(nut.get("fiber_100g")), 1),
+        "zout": round(_num(nut.get("salt_100g")), 2),
+    }
+
+
+def zoek_off(naam: str, ean: str = "") -> Optional[Tuple[Dict[str, float], str, str]]:
+    """Zoek op Open Food Facts (max 1 per 7 s). Alleen treffers met kcal/100 g."""
+    headers = {"User-Agent": "BonnenEnVoeding/0.2 (home-assistant-local; no-personal-data)"}
+    _off_wacht()
+    if ean and ean.strip().isdigit():
+        url = f"https://world.openfoodfacts.org/api/v2/product/{ean.strip()}.json"
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=30) as r:
+                data = json.loads(r.read().decode("utf-8"))
+            if data.get("status") == 1 and isinstance(data.get("product"), dict):
+                m = _off_macro(data["product"])
+                if m is not None:
+                    return m, "ok", ean.strip()
+        except Exception:
+            pass
+        _off_wacht()
+
+    q = urllib.parse.urlencode(
+        {
+            "search_terms": naam,
+            "search_simple": 1,
+            "action": "process",
+            "json": 1,
+            "page_size": 3,
+            "tagtype_0": "countries",
+            "tag_contains_0": "contains",
+            "tag_0": "netherlands",
+            "fields": "product_name,brands,code,nutriments",
+        }
+    )
+    try:
+        req = urllib.request.Request(
+            "https://world.openfoodfacts.org/cgi/search.pl?" + q, headers=headers
+        )
+        with urllib.request.urlopen(req, timeout=45) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        for p in data.get("products") or []:
+            m = _off_macro(p)
+            if m is not None:
+                return m, "gok", str(p.get("code") or "")
+    except Exception:
+        pass
+    return None
+
+
+def zoek_voeding(
+    naam: str,
+    winkel: str,
+    categorie: str,
+    ean: str = "",
+    generiek: str = "",
+) -> Dict[str, Any]:
+    """Volledige voedingszoektocht: Cache -> NEVO -> OFF -> Categorie."""
+    cached = zoek_cache(naam, winkel)
+    if cached:
+        return {
+            "macro": {k: cached[k] for k in ("kcal", "eiwit", "kh", "suiker", "vet", "vezel", "zout")},
+            "voedingsbron": cached["voedingsbron"],
+            "status": "ok",
+            "reden": "",
+            "categorie": cached["categorie"],
+            "gewicht_g": cached["gewicht_g"],
+            "ean": cached["ean"],
+        }
+
+    zoekterm = (generiek or "").strip() or naam
+    nevo_hit = zoek_nevo(zoekterm, categorie=categorie)
+    if not nevo_hit and generiek and generiek.strip() != naam.strip():
+        nevo_hit = zoek_nevo(naam, categorie=categorie)
+    if nevo_hit:
+        macro, status, reden = nevo_hit
+        return {"macro": macro, "voedingsbron": "NEVO", "status": status, "reden": reden}
+
+    off_hit = zoek_off(zoekterm, ean=ean)
+    if off_hit:
+        macro, status, gevonden_ean = off_hit
+        return {
+            "macro": macro,
+            "voedingsbron": "OFF",
+            "status": status,
+            "reden": "" if status == "ok" else "geen NEVO-match",
+            "ean": gevonden_ean,
+        }
+
+    macro = CATEGORIE_GEMIDDELDEN.get(categorie, CATEGORIE_GEMIDDELDEN["Droog"]).copy()
+    return {"macro": macro, "voedingsbron": "categorie", "status": "gok", "reden": "geen NEVO-match"}
