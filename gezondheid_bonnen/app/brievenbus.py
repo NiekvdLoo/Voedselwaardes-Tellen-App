@@ -1,0 +1,195 @@
+"""Brievenbus voor de controleronde van Antigravity, via bestanden in /share (geen browser nodig).
+
+Elke minuut:
+- de app schrijft `te_controleren.json` met de producten die nog gecontroleerd moeten worden;
+- de app leest `antwoord_*.json` van Antigravity, verwerkt die en verplaatst ze naar `verwerkt/`
+  (met een resultaatbestand ernaast) of naar `fout/` als het bestand niet klopt;
+- vraagt een antwoord om een bonfoto, dan zet de app een kopie in `bonfotos/` (alleen die bon).
+
+De database zelf blijft afgeschermd in /data.
+"""
+import json
+import logging
+import os
+import shutil
+import threading
+import time
+from datetime import date, datetime, timedelta
+from typing import Any, Dict, List
+
+from . import geheugen
+from .db import UPLOADS_DIR, get_conn
+
+log = logging.getLogger("brievenbus")
+
+MAP = os.environ.get("BONNEN_BRIEVENBUS", "/share/gezondheid/controle")
+INTERVAL_SEC = int(os.environ.get("BONNEN_BRIEVENBUS_SEC", "60"))
+VRAAG_DAGEN = 30  # een vraag aan Niek houdt een product zo lang van de lijst
+TWIJFEL_REDENEN = ("Open Food Facts: lijkt op", "prijs wijkt af", "voorlopig")
+_GESTART = False
+
+UITLEG = (
+    "Lijst van de app Voeding. Controleer maximaal 5 producten per ronde. Schrijf na ELK product meteen een "
+    "nieuw bestand antwoord_<JJJJMMDDuummss>_<id>.json in deze map, met: "
+    '{"producten": [{"id": .., "actie": "bijwerken", "velden": {..}, "bron_url": "..", "regels_bijwerken": true}]}. '
+    "Acties: 'bijwerken' (velden: naam, merk, winkel, categorie, subcategorie, gewicht_g, kcal, eiwit, kh, suiker, "
+    "vet, verzadigd, vezel, zout per 100 g), 'vraag' (met \"vraag\": \"..\" voor Niek; het product gaat 30 dagen van "
+    "de lijst), 'bonfoto' (met \"bon_id\": ..; de app zet de foto binnen een minuut in bonfotos/). "
+    "Binnen een minuut staat het resultaat in verwerkt/ en is het product van deze lijst af."
+)
+
+
+def _schrijf_atomisch(pad: str, data: Any) -> None:
+    tmp = pad + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, pad)
+
+
+def _open_vragen() -> Dict[int, Dict[str, str]]:
+    grens = (date.today() - timedelta(days=VRAAG_DAGEN)).isoformat()
+    with get_conn() as conn:
+        rijen = conn.execute("SELECT * FROM controle_vragen WHERE datum >= ?", (grens,)).fetchall()
+    return {int(r["product_id"]): {"vraag": r["vraag"], "datum": r["datum"]} for r in rijen}
+
+
+def maak_lijst() -> Dict[str, Any]:
+    basis = geheugen.controle_export()
+    vragen = _open_vragen()
+    grens = (date.today() - timedelta(days=7)).isoformat()
+    with get_conn() as conn:
+        regels = [dict(r) for r in conn.execute(
+            "SELECT r.product_id, r.bon_id, r.bonnaam, r.naam, r.reden, r.prijs, b.winkel, b.datum "
+            "FROM regels r JOIN bonnen b ON b.id = r.bon_id "
+            "WHERE r.product_id IS NOT NULL AND (b.datum >= ? OR b.datum = '')", (grens,)
+        ).fetchall()]
+    per_product: Dict[int, List[Dict[str, Any]]] = {}
+    twijfel_ids = set()
+    for r in regels:
+        item = {"bon_id": r["bon_id"], "datum": r["datum"], "winkel": r["winkel"], "bonnaam": r["bonnaam"] or r["naam"]}
+        if r["reden"] and r["reden"].startswith(TWIJFEL_REDENEN):
+            item["reden"] = r["reden"]  # bij "prijs wijkt af" staan de bedragen in de reden; niet gebruiken om te zoeken
+            twijfel_ids.add(int(r["product_id"]))
+        per_product.setdefault(int(r["product_id"]), []).append(item)
+
+    producten = {p["id"]: p for p in basis["producten"]}
+    for pid in twijfel_ids - set(producten):
+        p = geheugen.product(pid)
+        if p:
+            producten[pid] = {"id": p["id"], "niveau": p["niveau"], "naam": p["naam"], "merk": p["merk"],
+                              "winkel": p["winkel"], "categorie": p["categorie"], "gewicht_g": p["gewicht_g"],
+                              "ean": p["ean"], "waarden_per_100g": {k: p[k] for k in geheugen.MACRO_KEYS},
+                              "bron": p["bron"], "bonnamen": []}
+    lijst = []
+    for pid, p in sorted(producten.items()):
+        if pid in vragen:
+            continue
+        if p.get("bron") == "hand" and pid not in twijfel_ids and not p.get("controle_gevraagd"):
+            continue
+        lijst.append({**p, "recente_bonregels": per_product.get(pid, [])[:5]})
+    return {
+        "gemaakt": datetime.now().isoformat(timespec="seconds"),
+        "uitleg": UITLEG,
+        "aantal": len(lijst),
+        "producten": lijst,
+        "wacht_op_niek": [{"id": pid, **v, "naam": (geheugen.product(pid) or {}).get("naam", "")} for pid, v in vragen.items()],
+    }
+
+
+def _verwerk_antwoord(data: Dict[str, Any]) -> Dict[str, Any]:
+    items = data.get("producten")
+    if not isinstance(items, list):
+        raise ValueError("'producten' ontbreekt of is geen lijst")
+    uit: Dict[str, Any] = {"bijgewerkt": [], "vraag_genoteerd": [], "bonfoto": [], "overgeslagen": []}
+    bijwerken = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        actie = str(it.get("actie") or "bijwerken")
+        pid = int(it.get("id") or 0)
+        if actie == "bonfoto":
+            bon_id = int(it.get("bon_id") or 0)
+            with get_conn() as conn:
+                b = conn.execute("SELECT upload_pad FROM bonnen WHERE id = ?", (bon_id,)).fetchone()
+            pad = b["upload_pad"] if b else ""
+            if pad and os.path.isfile(pad) and os.path.dirname(os.path.abspath(pad)) == os.path.abspath(UPLOADS_DIR):
+                os.makedirs(os.path.join(MAP, "bonfotos"), exist_ok=True)
+                doel = os.path.join(MAP, "bonfotos", f"bon_{bon_id}{os.path.splitext(pad)[1].lower()}")
+                shutil.copyfile(pad, doel)
+                uit["bonfoto"].append(os.path.relpath(doel, MAP))
+            else:
+                uit["overgeslagen"].append({"bon_id": bon_id, "reden": "geen bonfoto (meer) bewaard"})
+            continue
+        if not geheugen.product(pid):
+            uit["overgeslagen"].append({"id": pid, "reden": "product bestaat niet"})
+            continue
+        if actie == "vraag":
+            with get_conn() as conn:
+                conn.execute("INSERT OR REPLACE INTO controle_vragen (product_id, vraag, datum) VALUES (?, ?, ?)",
+                             (pid, str(it.get("vraag") or "")[:500], date.today().isoformat()))
+            uit["vraag_genoteerd"].append(pid)
+        elif actie == "bijwerken":
+            if not isinstance(it.get("velden"), dict) or not it["velden"]:
+                uit["overgeslagen"].append({"id": pid, "reden": "geen velden"})
+                continue
+            bijwerken.append({"id": pid, "velden": it["velden"], "bron_url": str(it.get("bron_url") or ""),
+                              "regels_bijwerken": bool(it.get("regels_bijwerken", True))})
+            uit["bijgewerkt"].append(pid)
+        else:
+            uit["overgeslagen"].append({"id": pid, "reden": f"onbekende actie '{actie}'"})
+    if bijwerken:
+        uit["import"] = geheugen.controle_import(bijwerken)
+        with get_conn() as conn:
+            conn.executemany("DELETE FROM controle_vragen WHERE product_id = ?", [(b["id"],) for b in bijwerken])
+        # Antigravity heeft het hele product nagekeken: ook de overige NUC-gokken (categorie, merk ...) gelden als gecontroleerd
+        for b in bijwerken:
+            p = geheugen.product(b["id"])
+            if p and "nuc" in p["ai_velden"].values():
+                ai = {k: ("antigravity" if v == "nuc" else v) for k, v in p["ai_velden"].items()}
+                with get_conn() as conn:
+                    conn.execute("UPDATE producten SET ai_velden = ? WHERE id = ?", (json.dumps(ai), b["id"]))
+    return uit
+
+
+def ronde() -> None:
+    if not os.path.isdir(os.path.dirname(MAP)) and not os.path.isdir(MAP):
+        return
+    os.makedirs(MAP, exist_ok=True)
+    for sub in ("verwerkt", "fout"):
+        os.makedirs(os.path.join(MAP, sub), exist_ok=True)
+    for fn in sorted(os.listdir(MAP)):
+        if not (fn.startswith("antwoord") and fn.endswith(".json")):
+            continue
+        pad = os.path.join(MAP, fn)
+        try:
+            with open(pad, encoding="utf-8") as f:
+                data = json.load(f)
+            res = _verwerk_antwoord(data)
+            res["verwerkt_op"] = datetime.now().isoformat(timespec="seconds")
+            shutil.move(pad, os.path.join(MAP, "verwerkt", fn))
+            _schrijf_atomisch(os.path.join(MAP, "verwerkt", fn[:-5] + ".resultaat.json"), res)
+            log.info("Antwoord %s verwerkt: %s", fn, {k: v for k, v in res.items() if k != "import"})
+        except Exception as e:  # kapot of half geschreven bestand: apart zetten met de fout erbij
+            if time.time() - os.path.getmtime(pad) < 10:
+                continue  # wordt misschien nog geschreven
+            shutil.move(pad, os.path.join(MAP, "fout", fn))
+            _schrijf_atomisch(os.path.join(MAP, "fout", fn[:-5] + ".fout.json"), {"fout": str(e)[:300]})
+            log.warning("Antwoord %s afgekeurd: %s", fn, e)
+    _schrijf_atomisch(os.path.join(MAP, "te_controleren.json"), maak_lijst())
+
+
+def _lus() -> None:
+    while True:
+        try:
+            ronde()
+        except Exception as e:
+            log.warning("Brievenbus: %s", e)
+        time.sleep(INTERVAL_SEC)
+
+
+def start() -> None:
+    global _GESTART
+    if _GESTART:
+        return
+    _GESTART = True
+    threading.Thread(target=_lus, daemon=True).start()

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.3
+- Brievenbus voor de controleronde in `/share/gezondheid/controle/` (de app heeft nu schrijfrecht op `/share`). Antigravity heeft geen browser meer nodig:
+  - de app zet elke minuut `te_controleren.json` klaar: voorlopige producten, producten waarvoor je controle vroeg, en twijfelregels van de afgelopen 7 dagen;
+  - Antigravity legt per product een `antwoord_*.json` neer (`bijwerken`, `vraag` voor Niek, of `bonfoto`); de app verwerkt het binnen een minuut en zet het met een resultaat in `verwerkt/` (of in `fout/` als het bestand niet klopt);
+  - een product met een open vraag voor Niek gaat 30 dagen van de lijst.
+- Een door Antigravity bijgewerkt product geldt in zijn geheel als gecontroleerd (ook categorie en merk).
+
 ## 0.5.2
 - Fix: na een update kon de browser een oude pagina met nieuwe code mengen, waardoor "+ Maaltijd / snack" niets deed. De pagina laadt css/js nu met het versienummer erachter en wordt niet meer uit de cache gehaald.
 

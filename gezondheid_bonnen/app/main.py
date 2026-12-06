@@ -18,12 +18,13 @@ from . import geheugen
 from .db import FOTOS_DIR, UPLOADS_DIR, get_conn, get_instelling, init_db, set_instelling
 from .duur import dag_detail, effectief_deel, effectieve_dagen_map, weekoverzicht
 from .ha_push import lees_state, start_ha_push_loop, trigger_push
+from . import brievenbus
 from .verwerk import get_status, splits_maaltijdtekst, start_worker, voeg_toe_aan_wachtrij
 from .voeding import zoek_off
 
 log = logging.getLogger("bonnen")
 
-VERSIE = "0.5.2"
+VERSIE = "0.5.3"
 app = FastAPI(title="Voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
@@ -109,6 +110,7 @@ def _startup() -> None:
     geheugen.init_geheugen()
     start_worker()
     _hervat_onderbroken_bonnen()
+    brievenbus.start()
     start_ha_push_loop()
 
 

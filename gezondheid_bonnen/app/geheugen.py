@@ -194,6 +194,11 @@ CREATE TABLE IF NOT EXISTS maaltijd_sjablonen (
     keer INTEGER NOT NULL DEFAULT 1,
     laatst TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS controle_vragen (
+    product_id INTEGER PRIMARY KEY,
+    vraag TEXT NOT NULL DEFAULT '',
+    datum TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS controle_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     product_id INTEGER,
