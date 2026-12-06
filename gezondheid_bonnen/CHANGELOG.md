@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.5.6
+- Fix: vragen over producten die je verwijderd hebt, verdwijnen nu ook uit `wacht_op_niek` in de brievenbus.
+
 ## 0.5.5
 - Eenmalig herstel via de brievenbus (`{"herstel_blauwe_regels": {"uitvoeren": false|true}}`): regels die alleen door een percentage-aanpassing op "door jou aangepast" kwamen, krijgen de gecontroleerde waarden van hun product. Producten die je zelf vastlegde (bron "hand") blijven altijd staan; deel, gewicht en dagen blijven ongemoeid. Met `false` krijg je eerst alleen de lijst.
 

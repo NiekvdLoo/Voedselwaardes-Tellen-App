@@ -49,6 +49,8 @@ def _schrijf_atomisch(pad: str, data: Any) -> None:
 def _open_vragen() -> Dict[int, Dict[str, str]]:
     grens = (date.today() - timedelta(days=VRAAG_DAGEN)).isoformat()
     with get_conn() as conn:
+        # vragen over verwijderde producten zijn vervallen
+        conn.execute("DELETE FROM controle_vragen WHERE product_id NOT IN (SELECT id FROM producten)")
         rijen = conn.execute("SELECT * FROM controle_vragen WHERE datum >= ?", (grens,)).fetchall()
     return {int(r["product_id"]): {"vraag": r["vraag"], "datum": r["datum"]} for r in rijen}
 
