@@ -23,7 +23,7 @@ from .voeding import zoek_off
 
 log = logging.getLogger("bonnen")
 
-VERSIE = "0.5.1"
+VERSIE = "0.5.2"
 app = FastAPI(title="Voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
@@ -739,5 +739,10 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 @app.get("/maaltijd")
 @app.get("/bon")
 @app.get("/producten")
-def index() -> FileResponse:
-    return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+def index() -> Response:
+    # versienummer achter css/js, zodat de browser na een update nooit een oude app.js met een nieuwe pagina mengt
+    with open(os.path.join(STATIC_DIR, "index.html"), encoding="utf-8") as f:
+        html = f.read()
+    for naam in ("app.css", "app.js", "producten.js"):
+        html = html.replace(f'"static/{naam}"', f'"static/{naam}?v={VERSIE}"')
+    return Response(html, media_type="text/html", headers={"Cache-Control": "no-cache"})

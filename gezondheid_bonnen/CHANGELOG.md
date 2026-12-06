@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.5.2
+- Fix: na een update kon de browser een oude pagina met nieuwe code mengen, waardoor "+ Maaltijd / snack" niets deed. De pagina laadt css/js nu met het versienummer erachter en wordt niet meer uit de cache gehaald.
+
 ## 0.5.1
 - "Bon bekijken": open bij een bon de originele foto of pdf (wordt 30 dagen bewaard), om de regels ernaast te controleren.
 - Bij een getypte maaltijd staat je eigen tekst bovenaan ("Jij schreef: …").

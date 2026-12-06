@@ -366,8 +366,10 @@
   function toonSplits(lijst) {
     mOnd = lijst;
     const aan = Array.isArray(lijst);
+    if (!$("msp")) { mOnd = null; return; } // oude pagina in de cache: gewoon zonder splitsen verder
     $("msp").hidden = !aan;
-    $("mt").hidden = aan; $("msoort").hidden = aan; $("th").hidden = aan;
+    $("mt").hidden = aan; $("th").hidden = aan;
+    if ($("msoort")) $("msoort").hidden = aan;
     $("mok").textContent = aan ? "Opslaan" : "Verwerken";
     if (!aan) { $("msp").innerHTML = ""; return; }
     $("msp").innerHTML = `<div class="sub">Jij schreef: “${esc($("mt").value.trim())}”. Klopt dit? Pas aan wat niet goed is.</div>
