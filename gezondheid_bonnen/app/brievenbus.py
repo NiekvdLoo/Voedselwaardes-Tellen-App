@@ -274,7 +274,54 @@ def twijfel_overzicht() -> List[Dict[str, Any]]:
     return [dict(r) for r in rijen]
 
 
+def geen_voeding(opdracht: Dict[str, Any]) -> Dict[str, Any]:
+    """Lijst van bonnamen die de app als "geen voeding" onthoudt; met "vergeet" haal je er namen uit."""
+    vergeten = []
+    for v in opdracht.get("vergeet") or []:
+        if isinstance(v, dict) and geheugen.vergeet_nonfood(str(v.get("winkel") or ""), str(v.get("naam") or "")):
+            vergeten.append(v)
+    return {"vergeten": vergeten, "lijst": geheugen.nonfood_lijst()}
+
+
+def bonregel_toevoegen(opdracht: Dict[str, Any]) -> Dict[str, Any]:
+    """Een vergeten bonregel alsnog toevoegen. Alleen als winkel en datum van de bon kloppen
+    en er nog geen regel met (bijna) dezelfde naam op de bon staat."""
+    from rapidfuzz import fuzz
+    from . import verwerk
+
+    bon_id = int(opdracht.get("bon_id") or 0)
+    naam = str(opdracht.get("omschrijving") or "").strip()
+    with get_conn() as conn:
+        bon = conn.execute("SELECT id, winkel, datum, extra_json FROM bonnen WHERE id = ?", (bon_id,)).fetchone()
+        namen = [r["naam"] for r in conn.execute("SELECT coalesce(nullif(bonnaam, ''), naam) AS naam FROM regels WHERE bon_id = ?", (bon_id,))]
+    if not bon:
+        raise ValueError(f"bon {bon_id} bestaat niet")
+    if (bon["winkel"] or "").lower() != str(opdracht.get("verwacht_winkel") or "").lower() \
+            or bon["datum"] != str(opdracht.get("verwacht_datum") or ""):
+        raise ValueError(f"bon {bon_id} is {bon['winkel']} {bon['datum']}, niet wat verwacht werd; niets toegevoegd")
+    dubbel = [n for n in namen if fuzz.token_set_ratio(geheugen.norm_naam(n), geheugen.norm_naam(naam)) >= 85]
+    if dubbel and not opdracht.get("toch"):
+        raise ValueError(f"staat al op de bon: {dubbel}; niets toegevoegd")
+    g = {"omschrijving": naam, "bedrag": opdracht.get("bedrag"), "aantal": opdracht.get("aantal") or 1}
+    for k in ("naam_voluit", "generiek"):
+        if opdracht.get(k):
+            g[k] = str(opdracht[k])
+    if float(opdracht.get("gewicht_per_stuk_g") or 0) > 0:
+        g["inhoud"], g["eenheid"] = float(opdracht["gewicht_per_stuk_g"]), "g"
+    res = verwerk.voeg_bonregel_toe(bon_id, g)
+    with get_conn() as conn:
+        r = conn.execute("SELECT naam, aantal, gewicht_g, kcal, status, reden FROM regels WHERE id = ?", (res["regel_id"],)).fetchone()
+    return {"toegevoegd": dict(r) if r else res}
+
+
 def _verwerk_antwoord(data: Dict[str, Any]) -> Dict[str, Any]:
+    speciaal: Dict[str, Any] = {}
+    if isinstance(data.get("geen_voeding"), dict):
+        speciaal["geen_voeding"] = geen_voeding(data["geen_voeding"])
+    if isinstance(data.get("bonregel_toevoegen"), dict):
+        speciaal["bonregel_toevoegen"] = bonregel_toevoegen(data["bonregel_toevoegen"])
+    if speciaal and "producten" not in data and "blauwe_regels_0511" not in data:
+        return speciaal
     if isinstance(data.get("blauwe_regels_0511"), dict):
         return {"blauwe_regels_0511": blauwe_regels_0511(bool(data["blauwe_regels_0511"].get("uitvoeren")))}
     if isinstance(data.get("herstel_blauwe_regels"), dict):

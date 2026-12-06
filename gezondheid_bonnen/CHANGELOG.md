@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.12
+- Onder elke bon: **Niet meegeteld**, met wat de app oversloeg en waarom (korting, statiegeld/tas/drogisterij, geen voeding volgens de lokale AI, al zelf toegevoegd). Knop **Telt wel mee** zet de regel erbij en laat de app hem vergeten als "geen voeding".
+- "Geen voeding" wordt alleen nog onthouden als het zeker is (statiegeld, tas, drogisterij, korting). Een oordeel van alleen de lokale AI wordt niet meer onthouden.
+- Brievenbus: `geen_voeding` (lijst bekijken en namen vergeten) en `bonregel_toevoegen` (vergeten regel toevoegen, alleen als winkel en datum kloppen en de regel er nog niet staat).
+
 ## 0.5.11
 - Blauw ("door jou aangepast") alleen nog als je zelf de voedingswaarden invult. Naam, gewicht, categorie of deel aanpassen laat de kleur staan (een zelf ingevuld gewicht maakt "gewicht geschat" wel groen).
 - Producten die je alleen met "klopt" bevestigde (waarden nog van een schatting) gaan mee in de controleronde en mogen door de controle verbeterd worden.

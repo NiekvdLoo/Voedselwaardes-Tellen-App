@@ -319,6 +319,11 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .zoek:focus-v
 .bon-top { padding: 10px 20px 0; display: flex; gap: 8px; }
 .bon-beeld { padding: 10px 20px; max-height: 70vh; overflow: auto; }
 .bon-beeld img { display: block; max-width: 100%; margin: 0 auto; border-radius: 10px; }
+.nmt { padding: 10px 20px 0; font-size: 14px; }
+.nmt summary { cursor: pointer; color: var(--mut); }
+.nmt-rij { display: grid; grid-template-columns: 1fr auto auto; gap: 2px 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid rgba(127,127,127,.2); }
+.nmt-rij .sub { grid-column: 1 / span 2; grid-row: 2; font-size: 13px; }
+.nmt-rij button, .nmt-rij > span:last-child { grid-column: 3; grid-row: 1 / span 2; }
 .jouw-tekst { padding: 10px 20px 0; font-size: 14px; color: var(--mut); font-style: italic; }
 .splits { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 .sp-rij { display: grid; grid-template-columns: minmax(0, 1fr) 64px 12px 116px 40px; gap: 8px; align-items: center; }

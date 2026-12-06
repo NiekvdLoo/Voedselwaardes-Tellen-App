@@ -792,40 +792,58 @@ def _voeg_aantalregels_samen(regels: List[Dict[str, Any]]) -> List[Dict[str, Any
     return uit
 
 
-def _sla_bonregels_op(
+def _bouw_regels(
     bon_id: int,
     winkel: str,
-    datum: str,
-    totaal: Optional[float],
     nakijken: int,
     regels_raw: List[Dict[str, Any]],
     hand_regels: List[Dict[str, Any]],
-    t0: float,
     extra_reden: str = "",
-    extra_json: str = "",
-) -> None:
-    """Eerst het productgeheugen (exact, dan bijna gelijk); alleen onbekende regels via NEVO/OFF + leren."""
+    forceer_voeding: bool = False,
+) -> Tuple[List[Tuple[Any, ...]], List[Tuple[int, float]], List[Dict[str, Any]]]:
+    """Bonregels -> rijen voor de tabel regels. Wat niet meetelt komt met de reden in `overgeslagen`,
+    zodat Niek het onder de bon ziet en met "Telt wel mee" kan terugzetten."""
     opgeslagen: List[Tuple[Any, ...]] = []
     aankopen: List[Tuple[int, float]] = []
-    regels_raw = _voeg_aantalregels_samen(regels_raw)
+    overgeslagen: List[Dict[str, Any]] = []
     for g in regels_raw:
         omschr = str(g.get("omschrijving") or "").strip()
         naam_voluit = str(g.get("naam_voluit") or omschr).strip()
         generiek = str(g.get("generiek") or "").strip()
         gecombineerd = f"{omschr} {naam_voluit} {generiek}"
         prijs = _getal(g.get("bedrag")) or 0.0
-        if prijs < 0 or geheugen.is_nonfood(winkel, omschr or naam_voluit):
-            continue
-        if not bool(g.get("voeding", True)) or NONFOOD.search(gecombineerd):
-            geheugen.leer_nonfood(winkel, omschr or naam_voluit)
-            continue
-        if any(
-            abs(prijs - (h["prijs"] or 0.0)) < 0.02
-            or fuzz.token_set_ratio(norm_naam(naam_voluit), norm_naam(h["naam"])) >= 80
-            or (generiek and fuzz.token_set_ratio(norm_naam(generiek), norm_naam(h["naam"])) >= 80)
-            for h in hand_regels
-        ):
-            continue
+        naam_bon = omschr or naam_voluit
+
+        def sla_over(reden: str, kan_meetellen: bool = True) -> None:
+            bewaar = {k: g.get(k) for k in ("omschrijving", "naam_voluit", "generiek", "bedrag", "aantal", "eenheid",
+                                            "inhoud", "gewicht_schatting_g", "merk", "ean") if g.get(k) not in (None, "")}
+            overgeslagen.append({"naam": naam_bon, "bedrag": round(prijs, 2), "reden": reden,
+                                 "kan_meetellen": kan_meetellen, "regel": bewaar})
+
+        if not forceer_voeding:
+            if prijs < 0:
+                sla_over("korting of negatief bedrag", kan_meetellen=False)
+                continue
+            if geheugen.is_nonfood(winkel, naam_bon):
+                sla_over("eerder onthouden als geen voeding")
+                continue
+            if NONFOOD.search(gecombineerd):
+                # zeker geen eten (statiegeld, tas, drogisterij ...): onthouden voor volgende bonnen
+                geheugen.leer_nonfood(winkel, naam_bon)
+                sla_over("geen voeding (statiegeld, tas, drogisterij of korting)")
+                continue
+            if not bool(g.get("voeding", True)):
+                # alleen het oordeel van de lokale AI: niet onthouden, kan een vergissing zijn
+                sla_over("geen voeding volgens de lokale AI")
+                continue
+            if any(
+                abs(prijs - (h["prijs"] or 0.0)) < 0.02
+                or fuzz.token_set_ratio(norm_naam(naam_voluit), norm_naam(h["naam"])) >= 80
+                or (generiek and fuzz.token_set_ratio(norm_naam(generiek), norm_naam(h["naam"])) >= 80)
+                for h in hand_regels
+            ):
+                sla_over("lijkt al op een regel die je zelf toevoegde")
+                continue
 
         bonnaam = omschr or naam_voluit
         r: Optional[Dict[str, Any]] = None
@@ -893,6 +911,63 @@ def _sla_bonregels_op(
                 r["voedingsbron"], status, reden, r["ean"], r["product_id"], r["herkomst"], bonnaam,
             )
         )
+
+    return opgeslagen, aankopen, overgeslagen
+
+
+def voeg_bonregel_toe(bon_id: int, g: Dict[str, Any]) -> Dict[str, Any]:
+    """Een overgeslagen (of vergeten) regel alsnog meetellen. De app vergeet hem als "geen voeding"."""
+    with get_conn() as conn:
+        bon = conn.execute("SELECT * FROM bonnen WHERE id = ?", (bon_id,)).fetchone()
+    if not bon:
+        raise ValueError("bon bestaat niet")
+    bon = dict(bon)
+    g = {k: v for k, v in (g or {}).items()}
+    naam = str(g.get("omschrijving") or g.get("naam_voluit") or "").strip()
+    if _letters(naam) < 2:
+        raise ValueError("regel zonder naam")
+    g.setdefault("voeding", True)
+    geheugen.vergeet_nonfood(bon["winkel"], naam)
+    opgeslagen, aankopen, _ = _bouw_regels(bon_id, bon["winkel"], 0, [g], [], forceer_voeding=True)
+    with get_conn() as conn:
+        conn.executemany(
+            """
+            INSERT INTO regels (bon_id, naam, aantal, gewicht_g, prijs, categorie,
+                                kcal, eiwit, kh, suiker, vet, verzadigd, vezel, zout,
+                                voedingsbron, status, reden, ean, product_id, herkomst, bonnaam)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            opgeslagen,
+        )
+        rid = conn.execute("SELECT max(id) FROM regels WHERE bon_id = ?", (bon_id,)).fetchone()[0]
+    for pid, eenheid_prijs in aankopen:
+        geheugen.registreer_aankoop(pid, bon["winkel"], eenheid_prijs, bon["datum"])
+    return {"regel_id": rid, "naam": opgeslagen[0][1] if opgeslagen else naam}
+
+
+def _sla_bonregels_op(
+    bon_id: int,
+    winkel: str,
+    datum: str,
+    totaal: Optional[float],
+    nakijken: int,
+    regels_raw: List[Dict[str, Any]],
+    hand_regels: List[Dict[str, Any]],
+    t0: float,
+    extra_reden: str = "",
+    extra_json: str = "",
+) -> None:
+    """Eerst het productgeheugen (exact, dan bijna gelijk); alleen onbekende regels via NEVO/OFF + leren."""
+    regels_raw = _voeg_aantalregels_samen(regels_raw)
+    opgeslagen, aankopen, overgeslagen = _bouw_regels(bon_id, winkel, nakijken, regels_raw, hand_regels, extra_reden)
+    try:
+        extra = json.loads(extra_json) if extra_json else {}
+        if not isinstance(extra, dict):
+            extra = {"info": extra}
+    except ValueError:
+        extra = {"info": extra_json}
+    extra["niet_meegeteld"] = overgeslagen
+    extra_json = json.dumps(extra, ensure_ascii=False)
 
     duur_sec = round(time.time() - t0, 1)
     with get_conn() as conn:

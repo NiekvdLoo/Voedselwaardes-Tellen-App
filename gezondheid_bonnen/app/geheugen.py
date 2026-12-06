@@ -457,6 +457,17 @@ def is_nonfood(winkel: str, naam: str) -> bool:
         ).fetchone() is not None
 
 
+def vergeet_nonfood(winkel: str, naam: str) -> int:
+    with get_conn() as conn:
+        return conn.execute("DELETE FROM nonfood_bonnamen WHERE lower(winkel)=lower(?) AND naam_norm=?",
+                            (winkel or "", norm_naam(naam))).rowcount
+
+
+def nonfood_lijst() -> List[Dict[str, Any]]:
+    with get_conn() as conn:
+        return [dict(r) for r in conn.execute("SELECT winkel, naam_norm FROM nonfood_bonnamen ORDER BY winkel, naam_norm")]
+
+
 def leer_nonfood(winkel: str, naam: str) -> None:
     nn = norm_naam(naam)
     if not nn:

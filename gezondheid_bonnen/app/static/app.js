@@ -266,6 +266,11 @@
             <td class="n hide-s">${nf(totMacro(r, "eiwit"))} / ${nf(totMacro(r, "kh"))} / ${nf(totMacro(r, "vet"))}</td>
             <td class="n">${r.hand_toegevoegd ? "portie " : ""}${nf(r.effectief_deel_pct)} %</td>
           </tr>`).join("")}</tbody></table>` : ""}
+        ${isO && (b.niet_meegeteld || []).length ? `<details class="nmt"><summary>Niet meegeteld (${b.niet_meegeteld.length})</summary>
+          ${b.niet_meegeteld.map((x, i) => `<div class="nmt-rij"><span>${esc(x.naam)}</span><span class="num">€ ${nf(x.bedrag, 2)}</span>
+            <span class="sub">${esc(x.reden)}</span>
+            ${x.kan_meetellen ? `<button class="btn sec2 klein" data-mt="${b.id}" data-mti="${i}">Telt wel mee</button>` : "<span></span>"}</div>`).join("")}
+        </details>` : ""}
         ${isO ? `<div class="bon-act">
           ${b.soort === "maaltijd" && rs.length ? `<button class="btn sec2 klein" data-sj="${b.id}">Opslaan als vaste maaltijd</button>` : ""}
           ${b.heeft_upload ? `<button class="btn sec2 klein" data-hv="${b.id}">Opnieuw verwerken</button>` : ""}
@@ -502,6 +507,18 @@
         toast("Maaltijd in wachtrij gezet");
         await laadAlles();
       } catch (e) { toast(e.message); }
+      return;
+    }
+    if (t.dataset.mt) {
+      t.disabled = true;
+      t.textContent = "Bezig…";
+      try {
+        await api(`api/bon/${Number(t.dataset.mt)}/meetellen`, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ index: Number(t.dataset.mti) }),
+        });
+        toast("Toegevoegd, telt nu mee");
+        await laadAlles();
+      } catch (e) { toast(e.message); t.disabled = false; t.textContent = "Telt wel mee"; }
       return;
     }
     if (t.dataset.bw) {

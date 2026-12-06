@@ -7,7 +7,7 @@ import secrets
 import shutil
 import uuid
 from datetime import date, datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, Response
@@ -18,7 +18,7 @@ from . import geheugen
 from .db import FOTOS_DIR, UPLOADS_DIR, get_conn, get_instelling, init_db, set_instelling
 from .duur import dag_detail, effectief_deel, effectieve_dagen_map, weekoverzicht
 from .ha_push import lees_state, start_ha_push_loop, trigger_push
-from . import brievenbus
+from . import brievenbus, verwerk
 from .verwerk import get_status, splits_maaltijdtekst, start_worker, voeg_toe_aan_wachtrij
 from .voeding import zoek_off
 
@@ -26,7 +26,7 @@ log = logging.getLogger("bonnen")
 # eigen informatieregels (brievenbus, geheugen) ook in de app-log, naast die van uvicorn
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-VERSIE = "0.5.11"
+VERSIE = "0.5.12"
 app = FastAPI(title="Voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
@@ -215,6 +215,13 @@ def api_bonnen(
         b["heeft_upload"] = bool(b["upload_pad"] and os.path.isfile(b["upload_pad"]))
         b["upload_pdf"] = b["upload_pad"].lower().endswith(".pdf") if b["heeft_upload"] else False
         b.pop("upload_pad", None)
+        try:
+            b["niet_meegeteld"] = [
+                {k: x.get(k) for k in ("naam", "bedrag", "reden", "kan_meetellen")}
+                for x in (json.loads(b.get("extra_json") or "{}").get("niet_meegeteld") or [])
+            ] if b["soort"] != "maaltijd" else []
+        except Exception:
+            b["niet_meegeteld"] = []
         if b["soort"] == "maaltijd":
             try:
                 b["jouw_tekst"] = str(json.loads(b.get("extra_json") or "{}").get("tekst") or "")
@@ -359,6 +366,46 @@ def api_delete_regel(regel_id: int) -> Dict[str, Any]:
             conn.execute("DELETE FROM bonnen WHERE id = ?", (r["bon_id"],))
     trigger_push()
     return {"ok": True, "bon_verwijderd": bon_weg}
+
+
+class Meetellen(BaseModel):
+    index: int
+
+
+def _niet_meegeteld(bon_id: int) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    with get_conn() as conn:
+        b = conn.execute("SELECT extra_json FROM bonnen WHERE id = ?", (bon_id,)).fetchone()
+    if not b:
+        raise HTTPException(status_code=404, detail="Bon niet gevonden")
+    try:
+        extra = json.loads(b["extra_json"] or "{}")
+        if not isinstance(extra, dict):
+            extra = {}
+    except ValueError:
+        extra = {}
+    return extra, list(extra.get("niet_meegeteld") or [])
+
+
+@app.post("/api/bon/{bon_id}/meetellen")
+def api_meetellen(bon_id: int, body: Meetellen) -> Dict[str, Any]:
+    """Een regel uit "Niet meegeteld" telt toch mee (de app vergeet hem als geen voeding)."""
+    extra, lijst = _niet_meegeteld(bon_id)
+    if not 0 <= body.index < len(lijst):
+        raise HTTPException(status_code=404, detail="Regel niet gevonden")
+    item = lijst[body.index]
+    if not item.get("kan_meetellen", True):
+        raise HTTPException(status_code=400, detail="Een korting telt niet als voeding")
+    g = dict(item.get("regel") or {"omschrijving": item.get("naam"), "bedrag": item.get("bedrag")})
+    try:
+        res = verwerk.voeg_bonregel_toe(bon_id, g)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    lijst.pop(body.index)
+    extra["niet_meegeteld"] = lijst
+    with get_conn() as conn:
+        conn.execute("UPDATE bonnen SET extra_json = ? WHERE id = ?", (json.dumps(extra, ensure_ascii=False), bon_id))
+    trigger_push()
+    return {"ok": True, **res}
 
 
 @app.post("/api/bon/{bon_id}/herverwerk")
