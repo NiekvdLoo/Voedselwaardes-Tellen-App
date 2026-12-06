@@ -139,7 +139,8 @@ def sync_gecontroleerde_regels() -> int:
     Gewicht, deel en dagen blijven altijd zoals ze zijn."""
     with get_conn() as conn:
         rijen = [dict(r) for r in conn.execute(
-            "SELECT r.id, r.status, r.reden, " + ", ".join(f"r.{k} AS r_{k}, p.{k} AS p_{k}" for k in geheugen.MACRO_KEYS)
+            "SELECT r.id, r.status, r.reden, r.aantal, r.gewicht_g AS r_gewicht, p.gewicht_g AS p_gewicht, p.niveau, "
+            + ", ".join(f"r.{k} AS r_{k}, p.{k} AS p_{k}" for k in geheugen.MACRO_KEYS)
             + ", p.bron FROM regels r JOIN producten p ON p.id = r.product_id WHERE r.status != 'hand'"
         ).fetchall()]
         n_waarden = n_groen = 0
@@ -150,8 +151,16 @@ def sync_gecontroleerde_regels() -> int:
             anders = any(abs(float(r[f"r_{k}"] or 0) - float(r[f"p_{k}"] or 0)) > 0.05 for k in geheugen.MACRO_KEYS)
             # lege reden: oudere versies gaven bij maaltijden geen reden mee, dat was ook twijfel over de waarden
             groen = r["status"] == "gok" and (not reden or reden.startswith(_WAARDE_REDENEN))
+            # "gewicht geschat" op een bon: de gecontroleerde variant weet de echte inhoud van de verpakking
+            gewicht_nieuw = None
+            if r["status"] == "gok" and reden.startswith("gewicht geschat") and r["niveau"] == "variant" \
+                    and float(r["p_gewicht"] or 0) > 0:
+                gewicht_nieuw = round(float(r["p_gewicht"]) * max(1, int(r["aantal"] or 1)), 1)
+                groen = True
             if not anders and not groen:
                 continue
+            if gewicht_nieuw is not None:
+                conn.execute("UPDATE regels SET gewicht_g = ? WHERE id = ?", (gewicht_nieuw, r["id"]))
             vb = "antigravity" if r["bron"] == "antigravity" else geheugen.BRON_LABEL.get(r["bron"], r["bron"])
             conn.execute(
                 f"UPDATE regels SET {', '.join(f'{k} = ?' for k in geheugen.MACRO_KEYS)}, voedingsbron = ?"

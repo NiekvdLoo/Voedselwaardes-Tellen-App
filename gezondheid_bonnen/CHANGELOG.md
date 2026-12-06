@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.5.9
+- Bonregels op "gewicht geschat" krijgen automatisch de echte inhoud van de verpakking zodra de variant gecontroleerd is (aantal × inhoud), en worden dan groen.
+
 ## 0.5.8
 - Elke regel (behalve die je zelf aanpaste) neemt de voedingswaarden over van zijn product zodra dat gecontroleerd is, ook als de twijfel over iets anders ging (bijv. het gewicht). Die twijfel blijft dan wel staan.
 - `te_controleren.json` bevat nu ook `twijfelregels`: alle oranje regels met reden en product, zodat je ziet waarom ze nog oranje zijn.
