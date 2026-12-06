@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.4.3
+- Naam in de zijbalk en de app: **Voeding** (was Bonnen en voeding), icoon bestek (`mdi:silverware-fork-knife`). Het paneelpad `/f7f53160_gezondheid_bonnen` blijft hetzelfde.
+
 ## 0.4.2
 - Getypte maaltijden worden in losse producten gesplitst: de instructie voor de lokale AI vraagt nu expliciet één regel per product (met voorbeeld "zak wortels en een komkommer" → Wortels + Komkommer).
 - Vangnet: noemt de AI toch twee producten in één naam (met "en", komma, "+" of "&"), dan splitst de app die zelf en zoekt elk deel apart op. Een naam die al als product in het geheugen staat blijft heel.

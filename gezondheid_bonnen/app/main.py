@@ -20,8 +20,8 @@ from .ha_push import lees_state, start_ha_push_loop, trigger_push
 from .verwerk import get_status, start_worker, voeg_toe_aan_wachtrij
 from .voeding import zoek_off
 
-VERSIE = "0.4.2"
-app = FastAPI(title="Bonnen en voeding", version=VERSIE)
+VERSIE = "0.4.3"
+app = FastAPI(title="Voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
 ALLE_IPS = os.environ.get("BONNEN_ALLE_IPS", "") == "1"  # alleen voor lokaal testen
