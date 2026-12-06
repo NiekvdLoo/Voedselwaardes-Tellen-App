@@ -220,6 +220,17 @@ def _kolommen(conn, tabel: str) -> List[str]:
     return [r["name"] for r in conn.execute(f"PRAGMA table_info({tabel})").fetchall()]
 
 
+def migreer_eigen_waarden() -> None:
+    """0.5.11: aparte markering "voedingswaarden door Niek zelf ingevuld" op regels en producten.
+    Bij het toevoegen blijft alles wat nu blauw/hand is gemarkeerd als eigen (niets verandert vanzelf);
+    de eenmalige omzetting via de brievenbus (proefrun eerst) zet het daarna recht."""
+    with get_conn() as conn:
+        for tabel, voorwaarde in (("regels", "status = 'hand'"), ("producten", "bron = 'hand'")):
+            if "eigen_waarden" not in _kolommen(conn, tabel):
+                conn.execute(f"ALTER TABLE {tabel} ADD COLUMN eigen_waarden INTEGER NOT NULL DEFAULT 0")
+                conn.execute(f"UPDATE {tabel} SET eigen_waarden = 1 WHERE {voorwaarde}")
+
+
 def init_geheugen() -> Dict[str, Any]:
     """Idempotente migratie naar schema 2. Maakt vóór de eerste migratie een kopie van de database."""
     with get_conn() as conn:
@@ -682,7 +693,10 @@ def werk_bij(pid: int, velden: Dict[str, Any], bron: str, bron_url: str = "", fo
 
     macro_nieuw = {k: velden[k] for k in MACRO_KEYS if k in velden and velden[k] is not None}
     if macro_nieuw:
-        if forceer or mag_overschrijven(p["bron"], bron):
+        # "door jou bevestigd" zonder zelf ingevulde waarden (knop "klopt"): de waarden komen nog van een
+        # schatting, dus een controle mag ze verbeteren (lokale AI niet)
+        oud_bron = "nevo" if p["bron"] == "hand" and not p.get("eigen_waarden") else p["bron"]
+        if forceer or mag_overschrijven(oud_bron, bron):
             for k, v in macro_nieuw.items():
                 if abs(float(v) - float(p.get(k) or 0)) > 1e-6:
                     gewijzigd[k] = float(v)
@@ -690,6 +704,9 @@ def werk_bij(pid: int, velden: Dict[str, Any], bron: str, bron_url: str = "", fo
                 args.append(float(v))
             sets.append("bron = ?")
             args.append(bron)
+            if "eigen_waarden" in p:
+                sets.append("eigen_waarden = ?")
+                args.append(1 if bron == "hand" else 0)
             if bron == "antigravity":
                 sets += ["bron_url = ?", "bron_datum = ?"]
                 args += [bron_url, date.today().isoformat()]
@@ -1125,7 +1142,8 @@ def controle_export() -> Dict[str, Any]:
     bn: Dict[int, List[str]] = {}
     for b in bonnamen:
         bn.setdefault(b["product_id"], []).append(f"{b['winkel']}: {b['naam_bon']}")
-    te_controleren = [p for p in alle if p["controle_gevraagd"] or "nuc" in p["ai_velden"].values()]
+    te_controleren = [p for p in alle if p["controle_gevraagd"] or "nuc" in p["ai_velden"].values()
+                      or (p["bron"] == "hand" and not p.get("eigen_waarden", 1))]
     basis_naam = {p["id"]: p["naam"] for p in alle if p["niveau"] == "basis"}
     return {
         "uitleg": "Controleer per product de velden met bron 'nuc'. Stuur terug via POST /api/producten/controle_import "
@@ -1137,6 +1155,7 @@ def controle_export() -> Dict[str, Any]:
             "subcategorie": p["subcategorie"], "gewicht_g": p["gewicht_g"], "ean": p["ean"],
             "waarden_per_100g": {k: p[k] for k in MACRO_KEYS}, "bron": p["bron"], "ai_velden": p["ai_velden"],
             "controle_gevraagd": bool(p["controle_gevraagd"]), "bonnamen": bn.get(p["id"], []),
+            "eigen_waarden": bool(p.get("eigen_waarden", 0)),
         } for p in te_controleren],
     }
 
@@ -1160,17 +1179,17 @@ def controle_import(items: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
                 afw = None if nieuw == 0 else round(100.0 * (float(p["kcal"] or 0) - nieuw) / nieuw, 1)
                 conn.execute("INSERT INTO controle_log (product_id, veld, oud, nieuw, afwijking_pct, datum) VALUES (?, 'kcal', ?, ?, ?, ?)",
                              (pid, str(p["kcal"]), str(nieuw), afw, vandaag))
-        if not mag_overschrijven(p["bron"], "antigravity"):
+        if p["bron"] == "hand" and p.get("eigen_waarden"):
             velden = {k: v for k, v in velden.items() if k not in MACRO_KEYS}
         gew = werk_bij(pid, velden, "antigravity", bron_url=str(it.get("bron_url") or ""))
         macro_nieuw = {k: velden[k] for k in MACRO_KEYS if k in velden and k in gew}
         if it.get("regels_bijwerken") and macro_nieuw:
-            # bestaande bon- en maaltijdregels van dit product meenemen (handmatige regels van Niek niet)
+            # bestaande bon- en maaltijdregels van dit product meenemen (regels waarvan Niek zelf de waarden invulde niet)
             with get_conn() as conn:
                 conn.execute(
                     f"UPDATE regels SET {', '.join(f'{k} = ?' for k in macro_nieuw)}, voedingsbron = 'antigravity', "
-                    "status = CASE WHEN status = 'gok' THEN 'ok' ELSE status END, reden = '' "
-                    "WHERE product_id = ? AND status != 'hand'",
+                    "status = CASE WHEN status IN ('gok', 'hand') THEN 'ok' ELSE status END, reden = '' "
+                    "WHERE product_id = ? AND eigen_waarden = 0",
                     (*[float(v or 0) for v in macro_nieuw.values()], pid),
                 )
         with get_conn() as conn:

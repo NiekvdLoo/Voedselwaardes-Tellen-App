@@ -81,12 +81,13 @@ def maak_lijst() -> Dict[str, Any]:
             producten[pid] = {"id": p["id"], "niveau": p["niveau"], "naam": p["naam"], "merk": p["merk"],
                               "winkel": p["winkel"], "categorie": p["categorie"], "gewicht_g": p["gewicht_g"],
                               "ean": p["ean"], "waarden_per_100g": {k: p[k] for k in geheugen.MACRO_KEYS},
-                              "bron": p["bron"], "bonnamen": []}
+                              "bron": p["bron"], "eigen_waarden": bool(p.get("eigen_waarden")), "bonnamen": []}
     lijst = []
     for pid, p in sorted(producten.items()):
         if pid in vragen:
             continue
-        if p.get("bron") == "hand" and pid not in twijfel_ids and not p.get("controle_gevraagd"):
+        # door Niek zelf ingevulde waarden niet opnieuw controleren (wel als hij erom vraagt of er twijfel is)
+        if p.get("bron") == "hand" and p.get("eigen_waarden") and pid not in twijfel_ids and not p.get("controle_gevraagd"):
             continue
         lijst.append({**p, "recente_bonregels": per_product.get(pid, [])[:5]})
     return {
@@ -133,6 +134,12 @@ _WAARDE_REDENEN = ("maaltijd geschat", "portie geschat", "voorlopig", "AI-schatt
 _BETROUWBAAR = ("antigravity", "nevo", "barcode", "etiket", "hand")
 
 
+def _gecontroleerd(bron: str, eigen_waarden: Any) -> bool:
+    """Waarden die je kunt vertrouwen: gecontroleerd, of door Niek zelf ingevuld. Alleen op "klopt" drukken
+    (bron hand zonder eigen waarden) telt niet: die waarden kwamen nog van een schatting."""
+    return bron in ("antigravity", "nevo", "barcode", "etiket") or (bron == "hand" and bool(eigen_waarden))
+
+
 def sync_gecontroleerde_regels() -> int:
     """Elke regel (behalve die je zelf aanpaste) krijgt de waarden van zijn product zodra dat product
     gecontroleerd is. Ging de twijfel alleen over de voedingswaarden, dan wordt de regel ook groen.
@@ -141,16 +148,17 @@ def sync_gecontroleerde_regels() -> int:
         rijen = [dict(r) for r in conn.execute(
             "SELECT r.id, r.status, r.reden, r.aantal, r.gewicht_g AS r_gewicht, p.gewicht_g AS p_gewicht, p.niveau, "
             + ", ".join(f"r.{k} AS r_{k}, p.{k} AS p_{k}" for k in geheugen.MACRO_KEYS)
-            + ", p.bron FROM regels r JOIN producten p ON p.id = r.product_id WHERE r.status != 'hand'"
+            + ", p.bron, p.eigen_waarden AS p_eigen FROM regels r JOIN producten p ON p.id = r.product_id "
+            "WHERE r.eigen_waarden = 0"
         ).fetchall()]
         n_waarden = n_groen = 0
         for r in rijen:
-            if r["bron"] not in _BETROUWBAAR:
+            if not _gecontroleerd(r["bron"], r["p_eigen"]):
                 continue
             reden = (r["reden"] or "").strip()
             anders = any(abs(float(r[f"r_{k}"] or 0) - float(r[f"p_{k}"] or 0)) > 0.05 for k in geheugen.MACRO_KEYS)
             # lege reden: oudere versies gaven bij maaltijden geen reden mee, dat was ook twijfel over de waarden
-            groen = r["status"] == "gok" and (not reden or reden.startswith(_WAARDE_REDENEN))
+            groen = (r["status"] == "gok" and (not reden or reden.startswith(_WAARDE_REDENEN))) or r["status"] == "hand"
             # "gewicht geschat" op een bon: de gecontroleerde variant weet de echte inhoud van de verpakking
             gewicht_nieuw = None
             if r["status"] == "gok" and reden.startswith("gewicht geschat") and r["niveau"] == "variant" \
@@ -193,6 +201,68 @@ def blauw_naar_groen_eenmalig() -> int:
     return len(ids)
 
 
+def blauwe_regels_0511(uitvoeren: bool) -> Dict[str, Any]:
+    """Eenmalig (0.5.11): alle blauwe regels gelden als "niet zelf aangepast" (Niek paste zelden zelf
+    voedingswaarden aan; blauw kwam vooral van oude percentage-aanpassingen en de knop "klopt").
+    - product gecontroleerd -> regel krijgt die waarden en wordt groen;
+    - product nog niet gecontroleerd -> oranje "voorlopig: wacht op controle", wordt groen na de controle;
+    - geen product gekoppeld -> blijft blauw.
+    Producten met bron "door jou bevestigd" gaan mee in de controleronde. Eerst proefrun (uitvoeren false)."""
+    if get_instelling("blauwe_regels_0511", "") == "klaar":
+        return {"al_uitgevoerd": True}
+    with get_conn() as conn:
+        rijen = [dict(r) for r in conn.execute(
+            "SELECT r.id, r.bon_id, b.datum, b.winkel, r.naam, r.gewicht_g, r.deel_pct, r.product_id, "
+            + ", ".join(f"r.{k} AS r_{k}, p.{k} AS p_{k}" for k in geheugen.MACRO_KEYS)
+            + ", p.naam AS p_naam, p.bron AS p_bron FROM regels r JOIN bonnen b ON b.id = r.bon_id "
+            "LEFT JOIN producten p ON p.id = r.product_id WHERE r.status = 'hand' ORDER BY b.datum DESC, r.id"
+        ).fetchall()]
+        producten = [dict(r) for r in conn.execute(
+            "SELECT id, naam, niveau, kcal, eigen_waarden FROM producten WHERE bron = 'hand' ORDER BY naam"
+        ).fetchall()]
+    groen, oranje, blauw = [], [], []
+    for r in rijen:
+        totaal = lambda kcal: round(float(kcal or 0) * float(r["gewicht_g"] or 0) / 100)  # noqa: E731
+        item = {"regel_id": r["id"], "bon_id": r["bon_id"], "datum": r["datum"], "winkel": r["winkel"],
+                "naam": r["naam"], "product": r["p_naam"], "product_bron": r["p_bron"],
+                "kcal_per_100g_nu": r["r_kcal"], "kcal_totaal_nu": totaal(r["r_kcal"])}
+        if r["product_id"] is None or r["p_naam"] is None:
+            blauw.append(item)
+        elif r["p_bron"] in ("antigravity", "nevo", "barcode", "etiket"):
+            item.update(kcal_per_100g_nieuw=r["p_kcal"], kcal_totaal_nieuw=totaal(r["p_kcal"]))
+            groen.append(item)
+        else:
+            oranje.append(item)
+    uit = {
+        "uitgevoerd": bool(uitvoeren),
+        "uitleg": "groen = krijgt de gecontroleerde waarden; oranje = wacht op de controleronde; blauw = blijft blauw "
+                  "(geen product gekoppeld). producten_naar_controle = 'door jou bevestigd' zonder zelf ingevulde waarden.",
+        "aantal": {"groen": len(groen), "oranje": len(oranje), "blauw": len(blauw), "producten_naar_controle": len(producten)},
+        "groen": groen, "oranje": oranje, "blauw": blauw,
+        "producten_naar_controle": [{"id": p["id"], "naam": p["naam"], "kcal_per_100g": p["kcal"]} for p in producten],
+    }
+    if uitvoeren:
+        with get_conn() as conn:
+            conn.execute("UPDATE producten SET eigen_waarden = 0 WHERE bron = 'hand'")
+            prod = {r["id"]: r for r in rijen}
+            for it in groen:
+                r = prod[it["regel_id"]]
+                vb = "antigravity" if r["p_bron"] == "antigravity" else geheugen.BRON_LABEL.get(r["p_bron"], r["p_bron"])
+                conn.execute(
+                    f"UPDATE regels SET {', '.join(f'{k} = ?' for k in geheugen.MACRO_KEYS)}, status = 'ok', reden = '', "
+                    "voedingsbron = ?, eigen_waarden = 0 WHERE id = ?",
+                    (*[float(r[f"p_{k}"] or 0) for k in geheugen.MACRO_KEYS], vb, it["regel_id"]),
+                )
+            conn.executemany(
+                "UPDATE regels SET status = 'gok', reden = 'voorlopig: wacht op controle', eigen_waarden = 0 WHERE id = ?",
+                [(it["regel_id"],) for it in oranje],
+            )
+        set_instelling("blauwe_regels_0511", "klaar")
+        log.info("Eenmalig 0.5.11: %d regels groen, %d wachten op controle, %d blijven blauw, %d producten naar controle",
+                 len(groen), len(oranje), len(blauw), len(producten))
+    return uit
+
+
 def twijfel_overzicht() -> List[Dict[str, Any]]:
     """Alle regels die nog op 'gok' staan, met de reden en het product, zodat zichtbaar is waarom."""
     with get_conn() as conn:
@@ -205,6 +275,8 @@ def twijfel_overzicht() -> List[Dict[str, Any]]:
 
 
 def _verwerk_antwoord(data: Dict[str, Any]) -> Dict[str, Any]:
+    if isinstance(data.get("blauwe_regels_0511"), dict):
+        return {"blauwe_regels_0511": blauwe_regels_0511(bool(data["blauwe_regels_0511"].get("uitvoeren")))}
     if isinstance(data.get("herstel_blauwe_regels"), dict):
         return {"herstel_blauwe_regels": herstel_blauwe_regels(bool(data["herstel_blauwe_regels"].get("uitvoeren")))}
     items = data.get("producten")

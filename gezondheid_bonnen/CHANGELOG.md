@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.11
+- Blauw ("door jou aangepast") alleen nog als je zelf de voedingswaarden invult. Naam, gewicht, categorie of deel aanpassen laat de kleur staan (een zelf ingevuld gewicht maakt "gewicht geschat" wel groen).
+- Producten die je alleen met "klopt" bevestigde (waarden nog van een schatting) gaan mee in de controleronde en mogen door de controle verbeterd worden.
+- Eenmalige omzetting van alle huidige blauwe regels via de brievenbus, met eerst een proefrun (`blauwe_regels_0511`): gecontroleerd product = groen met die waarden, anders oranje tot de controle.
+
 ## 0.5.10
 - Zelfde als 0.5.9, maar met de eenmalige omzetting van blauwe regels uit een controle naar groen (die kwam na de eerste 0.5.9-installatie).
 

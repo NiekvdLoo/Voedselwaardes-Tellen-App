@@ -26,7 +26,7 @@ log = logging.getLogger("bonnen")
 # eigen informatieregels (brievenbus, geheugen) ook in de app-log, naast die van uvicorn
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-VERSIE = "0.5.10"
+VERSIE = "0.5.11"
 app = FastAPI(title="Voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
@@ -110,6 +110,7 @@ def _startup() -> None:
     os.makedirs(FOTOS_DIR, exist_ok=True)
     init_db()
     geheugen.init_geheugen()
+    geheugen.migreer_eigen_waarden()
     start_worker()
     _hervat_onderbroken_bonnen()
     brievenbus.start()
@@ -429,6 +430,18 @@ def api_patch_regel(regel_id: int, body: RegelPatch) -> Dict[str, Any]:
     )}
     velden["uit"] = int(data["uit"]) if "uit" in data else r["uit"]
     alleen_verdeling = set(data) <= {"deel_pct", "dagen", "uit"}
+    # blauw ("door jou aangepast") alleen als je de voedingswaarden zelf invult; naam, gewicht of
+    # categorie aanpassen laat de kleur staan (een zelf ingevuld gewicht maakt "gewicht geschat" wel groen)
+    eigen = any(k in data for k in MACRO_VELDEN)
+    if eigen:
+        status_sql = ", status = 'hand', reden = '', voedingsbron = 'hand', eigen_waarden = 1"
+        nieuwe_status = "hand"
+    elif "gewicht_g" in data and r["status"] == "gok" and (r.get("reden") or "").startswith("gewicht geschat"):
+        status_sql = ", status = 'ok', reden = ''"
+        nieuwe_status = "ok"
+    else:
+        status_sql = ""
+        nieuwe_status = r["status"]
     pid = r.get("product_id")
     if not alleen_verdeling:
         pid = geheugen.leer_van_regel(r, velden, leer_gewicht=leer) or pid
@@ -438,7 +451,7 @@ def api_patch_regel(regel_id: int, body: RegelPatch) -> Dict[str, Any]:
             UPDATE regels SET
                 naam = ?, gewicht_g = ?, categorie = ?, {", ".join(f"{k} = ?" for k in MACRO_VELDEN)},
                 deel_pct = ?, dagen = ?, ean = ?, artikelcode = ?, uit = ?, product_id = ?
-                {", status = 'hand', reden = '', voedingsbron = 'hand'" if not alleen_verdeling else ""}
+                {status_sql}
             WHERE id = ?
             """,
             (
@@ -448,7 +461,7 @@ def api_patch_regel(regel_id: int, body: RegelPatch) -> Dict[str, Any]:
             ),
         )
     trigger_push()
-    return {"ok": True, "status": "hand" if not alleen_verdeling else r["status"], "product_id": pid}
+    return {"ok": True, "status": nieuwe_status, "product_id": pid}
 
 
 class BevestigProduct(BaseModel):
@@ -651,7 +664,7 @@ def api_put_product(pid: int, body: ProductPut) -> Dict[str, Any]:
     if body.regels_bijwerken and macro:
         with get_conn() as conn:
             conn.execute(
-                f"UPDATE regels SET {', '.join(f'{k} = ?' for k in macro)}, voedingsbron='hand', status='hand', reden='' "
+                f"UPDATE regels SET {', '.join(f'{k} = ?' for k in macro)}, voedingsbron='hand', status='hand', reden='', eigen_waarden=1 "
                 "WHERE product_id = ?",
                 (*[float(v or 0) for v in macro.values()], pid),
             )
