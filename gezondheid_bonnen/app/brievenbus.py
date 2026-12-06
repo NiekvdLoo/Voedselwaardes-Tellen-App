@@ -94,6 +94,7 @@ def maak_lijst() -> Dict[str, Any]:
         "uitleg": UITLEG,
         "aantal": len(lijst),
         "producten": lijst,
+        "twijfelregels": twijfel_overzicht(),
         "wacht_op_niek": [{"id": pid, **v, "naam": (geheugen.product(pid) or {}).get("naam", "")} for pid, v in vragen.items()],
     }
 
@@ -133,29 +134,46 @@ _BETROUWBAAR = ("antigravity", "nevo", "barcode", "etiket", "hand")
 
 
 def sync_gecontroleerde_regels() -> int:
-    """Regels op "gok" waarvan alleen de voedingswaarden twijfelachtig waren en waarvan het product inmiddels
-    gecontroleerd is: waarden van het product overnemen en op groen zetten. Gewicht, deel en dagen blijven."""
+    """Elke regel (behalve die je zelf aanpaste) krijgt de waarden van zijn product zodra dat product
+    gecontroleerd is. Ging de twijfel alleen over de voedingswaarden, dan wordt de regel ook groen.
+    Gewicht, deel en dagen blijven altijd zoals ze zijn."""
     with get_conn() as conn:
         rijen = [dict(r) for r in conn.execute(
-            "SELECT r.id, r.reden, " + ", ".join(f"p.{k}" for k in geheugen.MACRO_KEYS) + ", p.bron "
-            "FROM regels r JOIN producten p ON p.id = r.product_id WHERE r.status = 'gok'"
+            "SELECT r.id, r.status, r.reden, " + ", ".join(f"r.{k} AS r_{k}, p.{k} AS p_{k}" for k in geheugen.MACRO_KEYS)
+            + ", p.bron FROM regels r JOIN producten p ON p.id = r.product_id WHERE r.status != 'hand'"
         ).fetchall()]
-        n = 0
+        n_waarden = n_groen = 0
         for r in rijen:
+            if r["bron"] not in _BETROUWBAAR:
+                continue
             reden = (r["reden"] or "").strip()
+            anders = any(abs(float(r[f"r_{k}"] or 0) - float(r[f"p_{k}"] or 0)) > 0.05 for k in geheugen.MACRO_KEYS)
             # lege reden: oudere versies gaven bij maaltijden geen reden mee, dat was ook twijfel over de waarden
-            if r["bron"] not in _BETROUWBAAR or (reden and not reden.startswith(_WAARDE_REDENEN)):
+            groen = r["status"] == "gok" and (not reden or reden.startswith(_WAARDE_REDENEN))
+            if not anders and not groen:
                 continue
             vb = "antigravity" if r["bron"] == "antigravity" else geheugen.BRON_LABEL.get(r["bron"], r["bron"])
             conn.execute(
-                f"UPDATE regels SET {', '.join(f'{k} = ?' for k in geheugen.MACRO_KEYS)}, status = 'ok', reden = '', "
-                "voedingsbron = ? WHERE id = ?",
-                (*[float(r[k] or 0) for k in geheugen.MACRO_KEYS], vb, r["id"]),
+                f"UPDATE regels SET {', '.join(f'{k} = ?' for k in geheugen.MACRO_KEYS)}, voedingsbron = ?"
+                + (", status = 'ok', reden = ''" if groen else "") + " WHERE id = ?",
+                (*[float(r[f"p_{k}"] or 0) for k in geheugen.MACRO_KEYS], vb, r["id"]),
             )
-            n += 1
-    if n:
-        log.info("%d regels groen gezet: product is gecontroleerd", n)
-    return n
+            n_waarden += int(anders)
+            n_groen += int(groen)
+    if n_waarden or n_groen:
+        log.info("Regels bijgewerkt naar gecontroleerd product: %d waarden overgenomen, %d groen gezet", n_waarden, n_groen)
+    return n_waarden + n_groen
+
+
+def twijfel_overzicht() -> List[Dict[str, Any]]:
+    """Alle regels die nog op 'gok' staan, met de reden en het product, zodat zichtbaar is waarom."""
+    with get_conn() as conn:
+        rijen = conn.execute(
+            "SELECT r.id AS regel_id, r.bon_id, b.datum, b.winkel, r.naam, r.reden, r.kcal, r.product_id, "
+            "p.naam AS product, p.bron AS product_bron FROM regels r JOIN bonnen b ON b.id = r.bon_id "
+            "LEFT JOIN producten p ON p.id = r.product_id WHERE r.status = 'gok' ORDER BY b.datum DESC"
+        ).fetchall()
+    return [dict(r) for r in rijen]
 
 
 def _verwerk_antwoord(data: Dict[str, Any]) -> Dict[str, Any]:

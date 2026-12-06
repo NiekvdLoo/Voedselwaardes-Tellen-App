@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.8
+- Elke regel (behalve die je zelf aanpaste) neemt de voedingswaarden over van zijn product zodra dat gecontroleerd is, ook als de twijfel over iets anders ging (bijv. het gewicht). Die twijfel blijft dan wel staan.
+- `te_controleren.json` bevat nu ook `twijfelregels`: alle oranje regels met reden en product, zodat je ziet waarom ze nog oranje zijn.
+- Informatieregels van de app (brievenbus, geheugen) staan nu ook in de app-log.
+
 ## 0.5.7
 - Regels op "gok" waarbij alleen de voedingswaarden twijfelachtig waren (bijv. "maaltijd geschat", "portie geschat", "voorlopig", of geen reden bij oudere maaltijden) worden automatisch groen zodra het product gecontroleerd is (Antigravity, NEVO, barcode, etiket of door jou). Ze krijgen dan de waarden van het product; gewicht, deel en dagen blijven. Twijfel over prijs, gewicht of de som van de bon blijft staan.
 

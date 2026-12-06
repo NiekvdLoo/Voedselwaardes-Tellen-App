@@ -23,8 +23,10 @@ from .verwerk import get_status, splits_maaltijdtekst, start_worker, voeg_toe_aa
 from .voeding import zoek_off
 
 log = logging.getLogger("bonnen")
+# eigen informatieregels (brievenbus, geheugen) ook in de app-log, naast die van uvicorn
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-VERSIE = "0.5.7"
+VERSIE = "0.5.8"
 app = FastAPI(title="Voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
