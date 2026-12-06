@@ -35,7 +35,12 @@ UITLEG = (
     "Acties: 'bijwerken' (velden: naam, merk, winkel, categorie, subcategorie, gewicht_g, kcal, eiwit, kh, suiker, "
     "vet, verzadigd, vezel, zout per 100 g), 'vraag' (met \"vraag\": \"..\" voor Niek; het product gaat 30 dagen van "
     "de lijst), 'bonfoto' (met \"bon_id\": ..; de app zet de foto binnen een minuut in bonfotos/). "
-    "Binnen een minuut staat het resultaat in verwerkt/ en is het product van deze lijst af."
+    "Binnen een minuut staat het resultaat in verwerkt/ en is het product van deze lijst af. "
+    "Controleer ook gewicht_g (gewicht per stuk of verpakking): bonregels die aantal x dat gewicht hebben, krijgen het "
+    "nieuwe gewicht vanzelf. Klopt een losse bonregel niet (verkeerd gewicht, aantal of verkeerd product gekoppeld): "
+    '{"regels_aanpassen": [{"regel_id": .., "naam_bevat": "..", "gewicht_g": .., "aantal": .., "product_id": ..}]} '
+    "(alleen de velden die moeten veranderen; naam_bevat = een stukje van de bonnaam, als controle). "
+    'Alle regels van een bon bekijken: {"bon_regels": {"bon_id": ..}}.'
 )
 
 
@@ -61,14 +66,16 @@ def maak_lijst() -> Dict[str, Any]:
     grens = (date.today() - timedelta(days=7)).isoformat()
     with get_conn() as conn:
         regels = [dict(r) for r in conn.execute(
-            "SELECT r.product_id, r.bon_id, r.bonnaam, r.naam, r.reden, r.prijs, b.winkel, b.datum "
+            "SELECT r.id AS regel_id, r.product_id, r.bon_id, r.bonnaam, r.naam, r.reden, r.prijs, r.aantal, r.gewicht_g, "
+            "b.winkel, b.datum "
             "FROM regels r JOIN bonnen b ON b.id = r.bon_id "
             "WHERE r.product_id IS NOT NULL AND (b.datum >= ? OR b.datum = '')", (grens,)
         ).fetchall()]
     per_product: Dict[int, List[Dict[str, Any]]] = {}
     twijfel_ids = set()
     for r in regels:
-        item = {"bon_id": r["bon_id"], "datum": r["datum"], "winkel": r["winkel"], "bonnaam": r["bonnaam"] or r["naam"]}
+        item = {"regel_id": r["regel_id"], "bon_id": r["bon_id"], "datum": r["datum"], "winkel": r["winkel"],
+                "bonnaam": r["bonnaam"] or r["naam"], "aantal": r["aantal"], "gewicht_g": r["gewicht_g"], "prijs": r["prijs"]}
         if r["reden"] and r["reden"].startswith(TWIJFEL_REDENEN):
             item["reden"] = r["reden"]  # bij "prijs wijkt af" staan de bedragen in de reden; niet gebruiken om te zoeken
             twijfel_ids.add(int(r["product_id"]))
@@ -309,13 +316,82 @@ def bonregel_toevoegen(opdracht: Dict[str, Any]) -> Dict[str, Any]:
     if float(opdracht.get("gewicht_per_stuk_g") or 0) > 0:
         g["inhoud"], g["eenheid"] = float(opdracht["gewicht_per_stuk_g"]), "g"
     res = verwerk.voeg_bonregel_toe(bon_id, g)
+    if float(opdracht.get("gewicht_per_stuk_g") or 0) > 0:
+        # het opgezochte gewicht gaat voor, ook als de app een bestaand product met een ander gewicht vond
+        n = max(1, int(opdracht.get("aantal") or 1))
+        with get_conn() as conn:
+            conn.execute("UPDATE regels SET gewicht_g = ? WHERE id = ?",
+                         (round(float(opdracht["gewicht_per_stuk_g"]) * n, 1), res["regel_id"]))
     with get_conn() as conn:
         r = conn.execute("SELECT naam, aantal, gewicht_g, kcal, status, reden FROM regels WHERE id = ?", (res["regel_id"],)).fetchone()
     return {"toegevoegd": dict(r) if r else res}
 
 
+def regels_aanpassen(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Losse bonregels corrigeren na een controle: gewicht, aantal of het gekoppelde product.
+    Een regel waarvan Niek zelf de voedingswaarden invulde, houdt die waarden."""
+    uit = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        rid = int(it.get("regel_id") or 0)
+        with get_conn() as conn:
+            r = conn.execute("SELECT * FROM regels WHERE id = ?", (rid,)).fetchone()
+        if not r:
+            uit.append({"regel_id": rid, "fout": "regel bestaat niet"})
+            continue
+        r = dict(r)
+        controle = str(it.get("naam_bevat") or "").strip().lower()
+        namen = f"{r.get('bonnaam') or ''} {r['naam']}".lower()
+        if not controle or controle not in namen:
+            uit.append({"regel_id": rid, "fout": f"naam_bevat '{controle}' past niet bij '{r['naam']}'; niets veranderd"})
+            continue
+        sets: Dict[str, Any] = {}
+        if it.get("product_id"):
+            p = geheugen.product(int(it["product_id"]))
+            if not p:
+                uit.append({"regel_id": rid, "fout": "product bestaat niet; niets veranderd"})
+                continue
+            sets["product_id"] = p["id"]
+            sets["naam"] = p["naam"]
+            if not r.get("eigen_waarden"):
+                sets.update({k: float(p.get(k) or 0) for k in geheugen.MACRO_KEYS})
+                vb = "antigravity" if p["bron"] == "antigravity" else geheugen.BRON_LABEL.get(p["bron"], p["bron"])
+                sets["voedingsbron"] = vb
+                if _gecontroleerd(p["bron"], p.get("eigen_waarden")):
+                    sets.update(status="ok", reden="")
+            if r.get("bonnaam") and r["hand_toegevoegd"] == 0 and p["niveau"] == "variant":
+                with get_conn() as conn:
+                    w = conn.execute("SELECT winkel FROM bonnen WHERE id = ?", (r["bon_id"],)).fetchone()
+                geheugen.koppel_bonnaam(p["id"], w["winkel"] if w else "", r["bonnaam"])
+        if it.get("aantal"):
+            sets["aantal"] = max(1, int(it["aantal"]))
+        if it.get("gewicht_g"):
+            sets["gewicht_g"] = round(float(it["gewicht_g"]), 1)
+            if r["status"] == "gok" and (r.get("reden") or "").startswith("gewicht geschat"):
+                sets.update(status="ok", reden="")
+        if not sets:
+            uit.append({"regel_id": rid, "fout": "niets om aan te passen"})
+            continue
+        with get_conn() as conn:
+            conn.execute(f"UPDATE regels SET {', '.join(f'{k} = ?' for k in sets)} WHERE id = ?", (*sets.values(), rid))
+            nieuw = dict(conn.execute("SELECT naam, aantal, gewicht_g, kcal, status, reden, product_id FROM regels WHERE id = ?",
+                                      (rid,)).fetchone())
+        uit.append({"regel_id": rid, "nu": nieuw})
+    return uit
+
+
 def _verwerk_antwoord(data: Dict[str, Any]) -> Dict[str, Any]:
     speciaal: Dict[str, Any] = {}
+    if isinstance(data.get("bon_regels"), dict):
+        bid = int(data["bon_regels"].get("bon_id") or 0)
+        with get_conn() as conn:
+            speciaal["bon_regels"] = [dict(r) for r in conn.execute(
+                "SELECT r.id AS regel_id, r.naam, r.bonnaam, r.aantal, r.gewicht_g, r.prijs, r.kcal, r.status, r.reden, "
+                "r.product_id, p.naam AS product, p.gewicht_g AS product_gewicht_per_stuk_g, p.bron AS product_bron "
+                "FROM regels r LEFT JOIN producten p ON p.id = r.product_id WHERE r.bon_id = ? ORDER BY r.id", (bid,))]
+    if isinstance(data.get("regels_aanpassen"), list):
+        speciaal["regels_aanpassen"] = regels_aanpassen(data["regels_aanpassen"])
     if isinstance(data.get("geen_voeding"), dict):
         speciaal["geen_voeding"] = geen_voeding(data["geen_voeding"])
     if isinstance(data.get("bonregel_toevoegen"), dict):

@@ -1173,7 +1173,7 @@ def controle_export() -> Dict[str, Any]:
 
 def controle_import(items: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
     vandaag = date.today().isoformat()
-    n_bij = n_geweigerd = 0
+    n_bij = n_geweigerd = n_gewicht = 0
     for it in items:
         pid = int(it.get("id") or 0)
         p = product(pid)
@@ -1193,6 +1193,18 @@ def controle_import(items: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
         if p["bron"] == "hand" and p.get("eigen_waarden"):
             velden = {k: v for k, v in velden.items() if k not in MACRO_KEYS}
         gew = werk_bij(pid, velden, "antigravity", bron_url=str(it.get("bron_url") or ""))
+        # gecontroleerd gewicht per stuk/verpakking: bonregels die dat gewicht van het product overnamen
+        # (aantal x oud gewicht) krijgen het nieuwe gewicht; een zelf ingevuld ander gewicht blijft staan
+        if "gewicht_g" in gew and p["niveau"] == "variant" and float(p.get("gewicht_g") or 0) > 0:
+            oud_g, nieuw_g = float(p["gewicht_g"]), float(gew["gewicht_g"] or 0)
+            if nieuw_g > 0:
+                with get_conn() as conn:
+                    for r in conn.execute("SELECT id, aantal, gewicht_g FROM regels WHERE product_id = ? AND hand_toegevoegd = 0",
+                                          (pid,)).fetchall():
+                        n = max(1, int(r["aantal"] or 1))
+                        if abs(float(r["gewicht_g"] or 0) - oud_g * n) < 1:
+                            conn.execute("UPDATE regels SET gewicht_g = ? WHERE id = ?", (round(nieuw_g * n, 1), r["id"]))
+                            n_gewicht += 1
         macro_nieuw = {k: velden[k] for k in MACRO_KEYS if k in velden and k in gew}
         if it.get("regels_bijwerken") and macro_nieuw:
             # bestaande bon- en maaltijdregels van dit product meenemen (regels waarvan Niek zelf de waarden invulde niet)
@@ -1209,4 +1221,4 @@ def controle_import(items: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
             n_bij += 1
         else:
             n_geweigerd += 1
-    return {"bijgewerkt": n_bij, "ongewijzigd_of_geweigerd": n_geweigerd}
+    return {"bijgewerkt": n_bij, "ongewijzigd_of_geweigerd": n_geweigerd, "regels_gewicht_aangepast": n_gewicht}

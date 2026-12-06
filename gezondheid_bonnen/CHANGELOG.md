@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.13
+- Controle corrigeert ook gewichten: zet Antigravity het gewicht per stuk/verpakking van een product goed, dan krijgen de bonregels die aantal × het oude gewicht hadden het nieuwe gewicht.
+- Brievenbus `regels_aanpassen`: gewicht, aantal of gekoppeld product van een losse bonregel corrigeren (met naamcontrole). `bon_regels`: alle regels van een bon bekijken.
+- `te_controleren.json`: recente bonregels met regel_id, aantal, gewicht en prijs.
+- `bonregel_toevoegen`: een meegestuurd gewicht per stuk gaat altijd voor.
+
 ## 0.5.12
 - Onder elke bon: **Niet meegeteld**, met wat de app oversloeg en waarom (korting, statiegeld/tas/drogisterij, geen voeding volgens de lokale AI, al zelf toegevoegd). Knop **Telt wel mee** zet de regel erbij en laat de app hem vergeten als "geen voeding".
 - "Geen voeding" wordt alleen nog onthouden als het zeker is (statiegeld, tas, drogisterij, korting). Een oordeel van alleen de lokale AI wordt niet meer onthouden.
