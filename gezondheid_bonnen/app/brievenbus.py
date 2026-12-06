@@ -96,7 +96,37 @@ def maak_lijst() -> Dict[str, Any]:
     }
 
 
+def herstel_blauwe_regels(uitvoeren: bool) -> Dict[str, Any]:
+    """Eenmalig herstel (0.5.4): regels die alleen door een percentage-aanpassing op "hand" kwamen.
+
+    Alleen regels waarvan het product inmiddels een betrouwbare bron heeft (niet hand, niet lokale AI)
+    en waarvan de voedingswaarden afwijken. Product op bron "hand" = Niek heeft de waarden zelf
+    vastgelegd, die blijven dus altijd staan. Deel, gewicht en dagen blijven ongemoeid.
+    """
+    with get_conn() as conn:
+        rijen = [dict(r) for r in conn.execute(
+            "SELECT r.id AS regel_id, r.bon_id, r.naam, " + ", ".join(f"r.{k} AS r_{k}, p.{k} AS p_{k}" for k in geheugen.MACRO_KEYS)
+            + ", p.bron AS p_bron, p.naam AS p_naam FROM regels r JOIN producten p ON p.id = r.product_id "
+            "WHERE r.status = 'hand' AND p.bron NOT IN ('hand', 'ai_nuc', '')"
+        ).fetchall()]
+    kandidaten = [r for r in rijen if any(abs(float(r[f"r_{k}"] or 0) - float(r[f"p_{k}"] or 0)) > 0.05 for k in geheugen.MACRO_KEYS)]
+    lijst = [{"regel_id": r["regel_id"], "bon_id": r["bon_id"], "naam": r["naam"], "product": r["p_naam"],
+              "bron": r["p_bron"], "kcal_oud": r["r_kcal"], "kcal_nieuw": r["p_kcal"]} for r in kandidaten]
+    if uitvoeren and kandidaten:
+        with get_conn() as conn:
+            for r in kandidaten:
+                vb = "antigravity" if r["p_bron"] == "antigravity" else geheugen.BRON_LABEL.get(r["p_bron"], r["p_bron"])
+                conn.execute(
+                    f"UPDATE regels SET {', '.join(f'{k} = ?' for k in geheugen.MACRO_KEYS)}, status = 'ok', reden = '', "
+                    "voedingsbron = ? WHERE id = ?",
+                    (*[float(r[f"p_{k}"] or 0) for k in geheugen.MACRO_KEYS], vb, r["regel_id"]),
+                )
+    return {"uitgevoerd": bool(uitvoeren), "aantal": len(lijst), "regels": lijst}
+
+
 def _verwerk_antwoord(data: Dict[str, Any]) -> Dict[str, Any]:
+    if isinstance(data.get("herstel_blauwe_regels"), dict):
+        return {"herstel_blauwe_regels": herstel_blauwe_regels(bool(data["herstel_blauwe_regels"].get("uitvoeren")))}
     items = data.get("producten")
     if not isinstance(items, list):
         raise ValueError("'producten' ontbreekt of is geen lijst")

@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.5.5
+- Eenmalig herstel via de brievenbus (`{"herstel_blauwe_regels": {"uitvoeren": false|true}}`): regels die alleen door een percentage-aanpassing op "door jou aangepast" kwamen, krijgen de gecontroleerde waarden van hun product. Producten die je zelf vastlegde (bron "hand") blijven altijd staan; deel, gewicht en dagen blijven ongemoeid. Met `false` krijg je eerst alleen de lijst.
+
 ## 0.5.4
 - Fix: alleen je deel (%) of het aantal dagen aanpassen maakte de hele regel "door jou aangepast", waardoor controles de voedingswaarden niet meer bijwerkten. Nu telt alleen wat echt veranderd is.
 - Een bon gaat automatisch van "nakijken" af zodra er geen twijfelregels meer zijn (en winkel en datum bekend zijn).

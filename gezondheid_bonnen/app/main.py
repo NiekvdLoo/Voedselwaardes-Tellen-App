@@ -24,7 +24,7 @@ from .voeding import zoek_off
 
 log = logging.getLogger("bonnen")
 
-VERSIE = "0.5.4"
+VERSIE = "0.5.5"
 app = FastAPI(title="Voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
