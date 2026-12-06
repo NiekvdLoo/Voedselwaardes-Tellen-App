@@ -207,6 +207,8 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .zoek:focus-v
   min-height: 44px; background: var(--knop); color: var(--knop-ink);
 }
 .btn.sec2, .btn.s2 { background: var(--acc-vlak); color: var(--acc-ink); }
+.btn.gevaar { background: transparent; color: #C62828; border: 1px solid #E57373; margin-left: auto; }
+[data-thema=nacht] .btn.gevaar { color: #EF9A9A; border-color: #8E3B3B; }
 .btn.ai { background: var(--ai-vlak); color: var(--ai); }
 .btn.klein { min-height: 36px; padding: 6px 12px; font-size: 13px; }
 .acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }

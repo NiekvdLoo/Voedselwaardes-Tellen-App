@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.2
+- Getypte maaltijden worden in losse producten gesplitst: de instructie voor de lokale AI vraagt nu expliciet één regel per product (met voorbeeld "zak wortels en een komkommer" → Wortels + Komkommer).
+- Vangnet: noemt de AI toch twee producten in één naam (met "en", komma, "+" of "&"), dan splitst de app die zelf en zoekt elk deel apart op. Een naam die al als product in het geheugen staat blijft heel.
+- Tabblad Producten: knop **Product verwijderen** (twee keer tikken). Regels die het product gebruikten blijven meetellen, alleen de koppeling vervalt; vaste maaltijden met dit product worden verwijderd. Een basisproduct met merkvarianten kan pas weg als de varianten weg of verplaatst zijn.
+
 ## 0.4.1
 - Link `?actie=maaltijd` werkt nu ook via het HA-paneel: de app leest de actie uit de adresbalk van Home Assistant, omdat ingress de parameter niet doorgeeft aan het iframe. Daarna wordt de actie uit de adresbalk gehaald, zodat herladen de pop-up niet opnieuw opent.
 

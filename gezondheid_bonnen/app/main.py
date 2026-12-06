@@ -20,7 +20,7 @@ from .ha_push import lees_state, start_ha_push_loop, trigger_push
 from .verwerk import get_status, start_worker, voeg_toe_aan_wachtrij
 from .voeding import zoek_off
 
-VERSIE = "0.4.1"
+VERSIE = "0.4.2"
 app = FastAPI(title="Bonnen en voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
@@ -587,6 +587,15 @@ def api_put_product(pid: int, body: ProductPut) -> Dict[str, Any]:
             )
         trigger_push()
     return {"ok": True, "gewijzigd": gewijzigd, "product": geheugen.product(pid)}
+
+
+@app.delete("/api/product/{pid}")
+def api_verwijder_product(pid: int) -> Dict[str, Any]:
+    _product_of_404(pid)
+    try:
+        return geheugen.verwijder_product(pid)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
 
 
 @app.post("/api/product/{pid}/bevestig_ai")

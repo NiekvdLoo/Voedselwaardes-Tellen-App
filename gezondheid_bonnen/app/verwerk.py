@@ -72,11 +72,62 @@ Geef alleen JSON:
 
 MAALTIJD_TEKST_PROMPT = """Zet deze maaltijd- of snackbeschrijving om in losse voedingsregels in het Nederlands.
 Geef alleen JSON in deze vorm:
-{{"regels": [{{"naam_voluit": "Pizza margherita", "generiek": "pizza margherita", "gewicht_g": 450, "categorie": "Maaltijd"}}]}}
+{{"regels": [{{"naam_voluit": "Wortels", "generiek": "wortel", "gewicht_g": 500, "categorie": "Groente/fruit"}},
+{{"naam_voluit": "Komkommer", "generiek": "komkommer", "gewicht_g": 350, "categorie": "Groente/fruit"}}]}}
+(dit voorbeeld hoort bij "zak wortels en een komkommer")
 Regels:
-- Kies realistische portiegewichten in gram (bijv. blikje cola = 330, pizza = 450, bord spaghetti = 400).
+- Elk los product of gerecht is een EIGEN regel. Zet nooit twee producten samen in één naam: "brood met kaas en een appel" wordt drie regels (Brood, Kaas, Appel).
+- Een vast gerecht met één naam blijft één regel (bijv. "Pizza margherita", "Nasi goreng", "Tosti ham kaas").
+- naam_voluit zonder hoeveelheid of verpakking ("zak", "stuk", "een", "2").
+- Kies realistische portiegewichten in gram voor de genoemde hoeveelheid (bijv. blikje cola = 330, pizza = 450, bord spaghetti = 400, zak wortels = 500, komkommer = 350, appel = 180).
 - categorie is één van: Maaltijd, Snack, Drinken, Brood, Zuivel, Vlees, Vis, Groente/fruit, Droog.
 Beschrijving: {tekst}"""
+
+_MAALTIJD_SPLITS = re.compile(r"\s*(?:,|;|\+|&|\ben\b|\bplus\b)\s*", re.IGNORECASE)
+_HOEVEELHEID = re.compile(
+    r"^(?:\d+(?:[.,]\d+)?\s*(?:x|g|gram|kg|ml|l|stuks?)?|een|één|twee|drie|vier|paar|half|halve|"
+    r"zak(?:je)?|stuk(?:je|s)?|bak(?:je)?|blik(?:je)?|pak(?:je)?|plak(?:je|ken)?|snee|sneetjes?|bord(?:je)?|kom(?:metje)?|glas|"
+    r"flesje|fles|beker|schaal(?:tje)?|portie)\s+",
+    re.IGNORECASE,
+)
+
+
+def _kale_naam(deel: str) -> str:
+    """'een zak wortels' -> 'wortels'."""
+    d = deel.strip(" .")
+    for _ in range(3):
+        nieuw = _HOEVEELHEID.sub("", d)
+        if nieuw == d:
+            break
+        d = nieuw
+    return d.strip()
+
+
+def _splits_maaltijdregels(regels: List[Any]) -> List[Dict[str, Any]]:
+    """Vangnet: noemt de AI toch twee producten in één naam ('Zak wortels en een komkommer'), splits die dan.
+    Een naam die al als product in het geheugen staat (bijv. 'Patat met frikandel en mayo') blijft heel."""
+    uit: List[Dict[str, Any]] = []
+    for g in regels:
+        if not isinstance(g, dict) or not g.get("naam_voluit"):
+            continue
+        naam = str(g["naam_voluit"]).strip()
+        delen = [d for d in (_kale_naam(x) for x in _MAALTIJD_SPLITS.split(naam)) if len(d) >= 2]
+        if len(delen) < 2 or geheugen.vind_voor_maaltijd(naam, str(g.get("generiek") or naam), naam):
+            uit.append(g)
+            continue
+        totaal = float(_getal(g.get("gewicht_g")) or 0)
+        for d in delen:
+            dl = d.lower()
+            stuk = next((gram for sleutel, gram in STUK_GEWICHT.items() if re.search(rf"\b{sleutel}", dl)), None)
+            uit.append({
+                "naam_voluit": d[:1].upper() + d[1:],
+                "generiek": dl,
+                # gewicht: bekend stukgewicht, anders het geschatte totaal eerlijk verdelen (blijft een gok om na te kijken)
+                "gewicht_g": stuk or (round(totaal / len(delen)) if totaal else None),
+                "categorie": _schat_categorie(d),
+            })
+    return uit
+
 
 NONFOOD = re.compile(
     r"\b(axe|deo|deodorant|shampoo|douche|tandpasta|wasmiddel|afwas|toiletpapier|wc-reiniger|"
@@ -1093,7 +1144,7 @@ def _verwerk_maaltijd(bon_id: int) -> None:
     gecombineerde_tekst = "; ".join(visie_beschrijvingen) if visie_beschrijvingen else tekst
     if gecombineerde_tekst and not opgeslagen:
         uit = _ollama_chat(MAALTIJD_TEKST_PROMPT.format(tekst=gecombineerde_tekst), model=TEKST_MODEL, ctx=4096, keep_alive=0)
-        for g in (uit.get("regels") or []):
+        for g in _splits_maaltijdregels(uit.get("regels") or []):
             if not isinstance(g, dict) or not g.get("naam_voluit"):
                 continue
             naam = str(g["naam_voluit"]).strip()

@@ -159,7 +159,7 @@
         ${k.length ? `<div class="sec">Merkvarianten (${k.length})</div><div class="bn">${k.map((v) => `<span data-pid="${v.id}" style="cursor:pointer" tabindex="0"><b style="width:auto">${esc(v.naam)}</b><code style="font-family:inherit">${herk(v)}</code><code style="flex:none">${f0(v.kcal)} kcal</code></span>`).join("")}</div>` : ""}
         ${(x.gebruikt_in || []).length ? `<div class="hist">Herkend in jouw vaste maaltijden: <b>${x.gebruikt_in.map(esc).join(", ")}</b></div>` : ""}
         ${x.keer_gegeten ? `<div class="hist">${x.keer_gegeten}× gegeten (zelf ingevoerd)</div>` : ""}
-        <div class="acts"><button class="btn" id="pSave">Opslaan</button>${x.dubbel_met ? `<button class="btn sec2" id="pMerge">Samenvoegen met dubbel…</button>` : ""}</div>`;
+        <div class="acts"><button class="btn" id="pSave">Opslaan</button>${x.dubbel_met ? `<button class="btn sec2" id="pMerge">Samenvoegen met dubbel…</button>` : ""}<button class="btn sec2 gevaar" id="pDel">Product verwijderen</button></div>`;
     } else {
       const b = x._basis;
       const basissen = st.data.basis.filter((y) => y.soort !== "gerecht");
@@ -185,7 +185,7 @@
         </div>
         ${x.winkel ? `<div class="hist">Huismerk: alleen bonnamen van ${esc(x.winkel)}.</div>` : ""}
         ${(x.prijzen || []).length ? `<div class="hist">Laatste prijs: ${x.prijzen.map((r) => `${esc(r.winkel)} <span class="num">€ ${Number(r.prijs).toFixed(2).replace(".", ",")}</span> (${esc(r.datum)})`).join(" · ")}</div>` : ""}
-        <div class="acts"><button class="btn" id="pSave">Opslaan</button>${x.dubbel_met ? `<button class="btn sec2" id="pMerge">Samenvoegen met dubbel…</button>` : ""}</div>`;
+        <div class="acts"><button class="btn" id="pSave">Opslaan</button>${x.dubbel_met ? `<button class="btn sec2" id="pMerge">Samenvoegen met dubbel…</button>` : ""}<button class="btn sec2 gevaar" id="pDel">Product verwijderen</button></div>`;
     }
   }
 
@@ -285,6 +285,12 @@
       } else if (t.id === "pGem") {
         await api(`api/product/${x.id}/gemiddelde`, { method: "POST" });
         toast("Basis = gemiddelde van je varianten");
+        await laadProducten();
+      } else if (t.id === "pDel") {
+        if (t.dataset.zeker !== "1") { t.dataset.zeker = "1"; t.textContent = "Zeker? Tik nogmaals"; return; }
+        const r = await api(`api/product/${x.id}`, { method: "DELETE" });
+        toast(`"${r.naam}" verwijderd` + (r.regels_ontkoppeld ? `. ${r.regels_ontkoppeld} regel(s) tellen gewoon mee, zonder koppeling.` : ""));
+        st.sel = null; $("ped").classList.remove("open");
         await laadProducten();
       } else if (t.id === "pMerge") {
         openSam(x);

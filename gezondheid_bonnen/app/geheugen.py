@@ -902,6 +902,39 @@ def samenvoegen(houd: int, weg: int) -> Dict[str, Any]:
     return product(houd) or {}
 
 
+def verwijder_product(pid: int) -> Dict[str, Any]:
+    """Product uit het geheugen halen. Regels blijven bestaan (met hun eigen voedingswaarden), alleen de koppeling vervalt."""
+    p = product(pid)
+    if not p:
+        raise ValueError("Onbekend product")
+    conn = get_conn()
+    try:
+        if p["niveau"] == "basis":
+            n_var = conn.execute("SELECT COUNT(*) FROM producten WHERE basis_id=?", (pid,)).fetchone()[0]
+            if n_var:
+                raise ValueError(f"Dit basisproduct heeft nog {n_var} merkvariant(en). Verwijder of verplaats die eerst.")
+        conn.execute("BEGIN")
+        n_regels = conn.execute("UPDATE regels SET product_id=NULL WHERE product_id=?", (pid,)).rowcount
+        conn.execute("DELETE FROM bonnamen WHERE product_id=?", (pid,))
+        conn.execute("DELETE FROM prijzen WHERE product_id=?", (pid,))
+        conn.execute("DELETE FROM controle_log WHERE product_id=?", (pid,))
+        n_sj = 0
+        for s in conn.execute("SELECT id, onderdelen FROM maaltijd_sjablonen").fetchall():
+            if any(o.get("product_id") == pid for o in _json(s["onderdelen"], [])):
+                conn.execute("DELETE FROM maaltijd_sjablonen WHERE id=?", (s["id"],))
+                n_sj += 1
+        conn.execute("DELETE FROM producten WHERE id=?", (pid,))
+        conn.execute("COMMIT")
+    except ValueError:
+        raise
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.close()
+    return {"ok": True, "naam": p["naam"], "regels_ontkoppeld": n_regels, "sjablonen_weg": n_sj}
+
+
 def gemiddelde_van_varianten(basis_id: int) -> Dict[str, Any]:
     with get_conn() as conn:
         var = [dict(r) for r in conn.execute("SELECT * FROM producten WHERE basis_id=?", (basis_id,)).fetchall()]
