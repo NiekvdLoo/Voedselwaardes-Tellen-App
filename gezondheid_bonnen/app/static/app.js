@@ -363,7 +363,21 @@
     const qp = new URLSearchParams(location.search).get("actie");
     const hp = new URLSearchParams(location.hash.replace(/^#/, "")).get("actie");
     const pp = /\/maaltijd\/?$/.test(location.pathname) ? "maaltijd" : (/\/bon\/?$/.test(location.pathname) ? "bon" : "");
-    const actie = qp || hp || pp;
+    // HA-ingress geeft ?actie= niet door aan het iframe: lees dan de adresbalk van HA zelf (zelfde origin)
+    let ouder = "";
+    try {
+      if (window.parent && window.parent !== window) {
+        const pl = window.parent.location;
+        ouder = new URLSearchParams(pl.search).get("actie") || new URLSearchParams(pl.hash.replace(/^#/, "")).get("actie") || "";
+        if (ouder) {
+          // haal de actie uit de adresbalk, zodat herladen de pop-up niet opnieuw opent
+          const u = new URL(pl.href);
+          u.searchParams.delete("actie");
+          window.parent.history.replaceState(window.parent.history.state, "", u.pathname + u.search);
+        }
+      }
+    } catch (e) { /* ander domein: negeren */ }
+    const actie = qp || hp || pp || ouder;
     window.__ACTIE = actie || null;
     if (actie === "maaltijd") openMaaltijd();
     if (actie === "bon") openBon();

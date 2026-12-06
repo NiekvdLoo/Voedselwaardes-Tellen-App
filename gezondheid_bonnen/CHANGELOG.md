@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.4.1
+- Link `?actie=maaltijd` werkt nu ook via het HA-paneel: de app leest de actie uit de adresbalk van Home Assistant, omdat ingress de parameter niet doorgeeft aan het iframe. Daarna wordt de actie uit de adresbalk gehaald, zodat herladen de pop-up niet opnieuw opent.
+
 ## 0.4.0
 - **Productgeheugen**: basisproducten (zonder merk, NEVO) met merkvarianten (merk, of huismerk van één winkel), bonnamen per winkel, prijzen en bron per product.
 - Bonregels eerst uit het geheugen (exacte bonnaam, daarna bijna gelijk of dezelfde barcode); alleen onbekende regels gaan via NEVO/OFF en worden daarna onthouden.
