@@ -1,5 +1,6 @@
 """FastAPI backend en statische UI voor Bonnen en voeding (met productgeheugen)."""
 import hmac
+import logging
 import json
 import os
 import secrets
@@ -20,7 +21,9 @@ from .ha_push import lees_state, start_ha_push_loop, trigger_push
 from .verwerk import get_status, start_worker, voeg_toe_aan_wachtrij
 from .voeding import zoek_off
 
-VERSIE = "0.4.5"
+log = logging.getLogger("bonnen")
+
+VERSIE = "0.4.6"
 app = FastAPI(title="Voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
@@ -105,7 +108,22 @@ def _startup() -> None:
     init_db()
     geheugen.init_geheugen()
     start_worker()
+    _hervat_onderbroken_bonnen()
     start_ha_push_loop()
+
+
+def _hervat_onderbroken_bonnen() -> None:
+    """Na een herstart of update midden in de verwerking: bonnen die op 'wachtrij' of 'bezig' bleven staan
+    opnieuw in de wachtrij zetten (half verwerkte regels eerst weg, handmatige regels blijven)."""
+    with get_conn() as conn:
+        rijen = conn.execute("SELECT id FROM bonnen WHERE status IN ('wachtrij', 'bezig') ORDER BY id").fetchall()
+        for r in rijen:
+            conn.execute("DELETE FROM regels WHERE bon_id = ? AND status IN ('ok', 'gok')", (r["id"],))
+            conn.execute("UPDATE bonnen SET status = 'wachtrij', fout = '' WHERE id = ?", (r["id"],))
+    for r in rijen:
+        voeg_toe_aan_wachtrij(r["id"])
+    if rijen:
+        log.info("Onderbroken bonnen opnieuw in de wachtrij: %s", [r["id"] for r in rijen])
 
 
 class RegelPatch(BaseModel):

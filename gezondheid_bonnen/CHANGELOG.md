@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.4.6
+- Na een herstart of update midden in de verwerking worden bonnen die op "wachtrij" of "bezig" bleven staan automatisch opnieuw verwerkt (voorheen bleven ze leeg hangen).
+
 ## 0.4.5
 - Getypte maaltijden: mixen worden per onderdeel opgeslagen, ook bij "met" ("havermout met rozijnen en noten" → Havermout, Rozijnen, Noten; "gebakken rijst met satésaus en boontjes" → drie regels). Vaste combinaties sla je op als vaste maaltijd.
 - Hoeveelheden als "eetlepels", "theelepel", "handje" en "schep" gaan niet meer in de productnaam; de lokale AI rekent ze om naar gram.
