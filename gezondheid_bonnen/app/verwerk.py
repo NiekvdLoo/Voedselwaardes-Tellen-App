@@ -81,16 +81,19 @@ Geef alleen JSON in deze vorm:
 Regels:
 - Elk los product of gerecht is een EIGEN regel. Zet nooit twee producten samen in één naam: "brood met kaas en een appel" wordt drie regels (Brood, Kaas, Appel).
 - Een vast gerecht met één naam blijft één regel (bijv. "Pizza margherita", "Nasi goreng", "Tosti ham kaas").
-- naam_voluit zonder hoeveelheid of verpakking ("zak", "stuk", "een", "2").
+- Een mix zoals "havermout met rozijnen en noten" of "yoghurt met muesli" wordt per onderdeel een regel (Havermout, Rozijnen, Noten).
+- naam_voluit zonder hoeveelheid, maat of verpakking ("zak", "stuk", "een", "2", "eetlepels", "theelepel", "handje", "schep").
+  Reken de hoeveelheid om naar gewicht_g: 1 eetlepel ≈ 15 g (havermout/muesli ≈ 10 g), 1 theelepel ≈ 5 g, handje noten ≈ 25 g.
 - Kies realistische portiegewichten in gram voor de genoemde hoeveelheid (bijv. blikje cola = 330, pizza = 450, bord spaghetti = 400, zak wortels = 500, komkommer = 350, appel = 180).
 - categorie is één van: Maaltijd, Snack, Drinken, Brood, Zuivel, Vlees, Vis, Groente/fruit, Droog.
 Beschrijving: {tekst}"""
 
-_MAALTIJD_SPLITS = re.compile(r"\s*(?:,|;|\+|&|\ben\b|\bplus\b)\s*", re.IGNORECASE)
+_MAALTIJD_SPLITS = re.compile(r"\s*(?:,|;|\+|&|\ben\b|\bplus\b|\bmet\b)\s*", re.IGNORECASE)
 _HOEVEELHEID = re.compile(
     r"^(?:\d+(?:[.,]\d+)?\s*(?:x|g|gram|kg|ml|l|stuks?)?|een|één|twee|drie|vier|paar|half|halve|"
     r"zak(?:je)?|stuk(?:je|s)?|bak(?:je)?|blik(?:je)?|pak(?:je)?|plak(?:je|ken)?|snee|sneetjes?|bord(?:je)?|kom(?:metje)?|glas|"
-    r"flesje|fles|beker|schaal(?:tje)?|portie)\s+",
+    r"flesje|fles|beker|schaal(?:tje)?|portie|eetlepels?|el|theelepels?|tl|lepels?|handje|handvol|schep(?:je|pen)?|"
+    r"klont(?:je)?|scheut(?:je)?|snuf(?:je)?|beetje|wat|bakje|potje|reep|repen|stukje)\s+",
     re.IGNORECASE,
 )
 
@@ -107,15 +110,22 @@ def _kale_naam(deel: str) -> str:
 
 
 def _splits_maaltijdregels(regels: List[Any]) -> List[Dict[str, Any]]:
-    """Vangnet: noemt de AI toch twee producten in één naam ('Zak wortels en een komkommer'), splits die dan.
-    Een naam die al als product in het geheugen staat (bijv. 'Patat met frikandel en mayo') blijft heel."""
+    """Vangnet: noemt de AI toch meerdere producten in één naam ('Zak wortels en een komkommer',
+    'Gebakken rijst met satésaus en boontjes'), splits die dan, en haal hoeveelheden ('eetlepels') uit de naam.
+    Vaste combinaties horen in een vaste maaltijd (sjabloon), die wordt eerder in de verwerking al herkend."""
     uit: List[Dict[str, Any]] = []
     for g in regels:
         if not isinstance(g, dict) or not g.get("naam_voluit"):
             continue
         naam = str(g["naam_voluit"]).strip()
         delen = [d for d in (_kale_naam(x) for x in _MAALTIJD_SPLITS.split(naam)) if len(d) >= 2]
-        if len(delen) < 2 or geheugen.vind_voor_maaltijd(naam, str(g.get("generiek") or naam), naam):
+        if len(delen) < 2:
+            kaal = _kale_naam(naam)
+            if kaal and kaal.lower() != naam.lower() and _letters(kaal) >= 2:
+                g = {**g, "naam_voluit": kaal[:1].upper() + kaal[1:]}
+                gen = str(g.get("generiek") or "")
+                if gen:
+                    g["generiek"] = _kale_naam(gen) or gen
             uit.append(g)
             continue
         totaal = float(_getal(g.get("gewicht_g")) or 0)

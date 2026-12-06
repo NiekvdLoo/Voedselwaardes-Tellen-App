@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.5
+- Getypte maaltijden: mixen worden per onderdeel opgeslagen, ook bij "met" ("havermout met rozijnen en noten" → Havermout, Rozijnen, Noten; "gebakken rijst met satésaus en boontjes" → drie regels). Vaste combinaties sla je op als vaste maaltijd.
+- Hoeveelheden als "eetlepels", "theelepel", "handje" en "schep" gaan niet meer in de productnaam; de lokale AI rekent ze om naar gram.
+
 ## 0.4.4
 - Bonregels met alleen een aantal en prijs (zoals "2x3,19" of "2x415" op een Jumbo-bon) worden niet meer als product opgeslagen. Ze worden gekoppeld aan het artikel ernaast (aantal, en bedrag als dat alleen de stukprijs was). Een regel zonder letters wordt nooit een product.
 - Instructies voor de lokale AI (tekst en foto) zeggen dit ook expliciet.
