@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.4
+- Fix: alleen je deel (%) of het aantal dagen aanpassen maakte de hele regel "door jou aangepast", waardoor controles de voedingswaarden niet meer bijwerkten. Nu telt alleen wat echt veranderd is.
+- Een bon gaat automatisch van "nakijken" af zodra er geen twijfelregels meer zijn (en winkel en datum bekend zijn).
+
 ## 0.5.3
 - Brievenbus voor de controleronde in `/share/gezondheid/controle/` (de app heeft nu schrijfrecht op `/share`). Antigravity heeft geen browser meer nodig:
   - de app zet elke minuut `te_controleren.json` klaar: voorlopige producten, producten waarvoor je controle vroeg, en twijfelregels van de afgelopen 7 dagen;

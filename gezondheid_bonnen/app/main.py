@@ -24,7 +24,7 @@ from .voeding import zoek_off
 
 log = logging.getLogger("bonnen")
 
-VERSIE = "0.5.3"
+VERSIE = "0.5.4"
 app = FastAPI(title="Voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
@@ -218,6 +218,11 @@ def api_bonnen(
             except Exception:
                 b["jouw_tekst"] = ""
         regels = regels_per_bon.get(b["id"], [])
+        if b["status"] == "klaar" and b["nakijken"] and regels and not any(r["status"] == "gok" for r in regels) \
+                and b["winkel"] and b["datum"]:
+            b["nakijken"] = 0  # alles is gecontroleerd: niet meer op "nakijken"
+            with get_conn() as conn:
+                conn.execute("UPDATE bonnen SET nakijken = 0 WHERE id = ?", (b["id"],))
         if b["status"] == "klaar":
             if onzeker:
                 regels = [r for r in regels if r["status"] == "gok"]
@@ -405,6 +410,18 @@ def api_patch_regel(regel_id: int, body: RegelPatch) -> Dict[str, Any]:
     r = dict(row)
     data = body.model_dump(exclude_unset=True)
     leer = bool(data.pop("voor_volgende_keer", True))
+
+    def _anders(k: str, v: Any) -> bool:
+        oud = r.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return oud is None or abs(float(v) - float(oud or 0)) > 1e-6
+        return (v or "") != (oud or "")
+
+    # alleen wat echt veranderd is telt: het paneel stuurt altijd alle velden mee, en alleen het
+    # percentage aanpassen mag de voedingswaarden niet als "door jou aangepast" markeren
+    data = {k: v for k, v in data.items() if _anders(k, v)}
+    if not data:
+        return {"ok": True, "status": r["status"], "product_id": r.get("product_id")}
     velden = {k: data.get(k, r.get(k)) for k in (
         "naam", "gewicht_g", "categorie", *MACRO_VELDEN, "deel_pct", "dagen", "ean", "artikelcode"
     )}
