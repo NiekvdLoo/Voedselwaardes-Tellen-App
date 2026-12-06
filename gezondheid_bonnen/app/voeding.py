@@ -241,33 +241,141 @@ def zoek_off(naam: str, ean: str = "") -> Optional[Tuple[Dict[str, float], str, 
     return None
 
 
+_HOEVEEL_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(kg|g|gr|gram|ml|cl|l|ltr|liter)\b", re.I)
+
+
+def _off_gewicht(p: Dict[str, Any]) -> float:
+    """Inhoud van de verpakking in gram (ml telt als gram)."""
+    pq = _num(p.get("product_quantity"))
+    if pq > 0:
+        return pq
+    m = _HOEVEEL_RE.search(str(p.get("quantity") or ""))
+    if not m:
+        return 0.0
+    getal, eenheid = _num(m.group(1)), m.group(2).lower()
+    factor = {"kg": 1000, "l": 1000, "ltr": 1000, "liter": 1000, "cl": 10}.get(eenheid, 1)
+    return getal * factor
+
+
+def zoek_off_product(naam: str, bonnaam: str = "", winkel: str = "") -> Optional[Dict[str, Any]]:
+    """Zoek het echte product op Open Food Facts (NL), op naam en winkel.
+
+    Geeft het beste product terug met waarden, officiele naam, inhoud, EAN en link, plus 'status':
+    ok bij een duidelijke match (score >= 80 en duidelijk beter dan de rest), gok bij 65-80. Anders None.
+    """
+    zoekterm = (naam or bonnaam or "").strip()
+    if len(zoekterm) < 3:
+        return None
+    headers = {"User-Agent": "BonnenEnVoeding/0.5 (home-assistant-local; no-personal-data)"}
+    q = urllib.parse.urlencode({
+        "search_terms": zoekterm, "search_simple": 1, "action": "process", "json": 1, "page_size": 10,
+        "tagtype_0": "countries", "tag_contains_0": "contains", "tag_0": "netherlands",
+        "fields": "product_name,product_name_nl,brands,quantity,product_quantity,stores,code,nutriments",
+    })
+    _off_wacht()
+    try:
+        req = urllib.request.Request("https://world.openfoodfacts.org/cgi/search.pl?" + q, headers=headers)
+        with urllib.request.urlopen(req, timeout=45) as r:
+            data = json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return None
+    return kies_off_product(data.get("products") or [], zoekterm, bonnaam, winkel)
+
+
+def kies_off_product(producten: List[Dict[str, Any]], zoekterm: str, bonnaam: str = "",
+                     winkel: str = "") -> Optional[Dict[str, Any]]:
+    """Kies uit OFF-zoekresultaten het product dat het best bij de bonregel past."""
+    vraag = normaliseer_voor_nevo(zoekterm)
+    vraag_bon = normaliseer_voor_nevo(bonnaam) if bonnaam else ""
+    w = (winkel or "").strip().lower()
+    w_woorden = {"albert heijn": ("albert heijn", "ah"), "ah": ("albert heijn", "ah")}.get(w, (w,) if w else ())
+    scores: List[Tuple[float, Dict[str, Any]]] = []
+    for p in producten:
+        m = _off_macro(p)
+        pnaam = str(p.get("product_name_nl") or p.get("product_name") or "").strip()
+        if m is None or not pnaam:
+            continue
+        kandidaat = normaliseer_voor_nevo(pnaam)
+        score = float(fuzz.token_set_ratio(vraag, kandidaat))
+        if vraag_bon:
+            score = max(score, float(fuzz.token_set_ratio(vraag_bon, kandidaat)))
+        merken_winkels = f"{p.get('brands') or ''},{p.get('stores') or ''}".lower()
+        if w_woorden and any(re.search(r"\b" + re.escape(x) + r"\b", merken_winkels) for x in w_woorden):
+            score += 5.0
+        scores.append((min(100.0, score), p))
+    if not scores:
+        return None
+    scores.sort(key=lambda x: -x[0])
+    beste, p = scores[0]
+    tweede = scores[1][0] if len(scores) > 1 else 0.0
+    if beste < 65.0:
+        return None
+    status = "ok" if beste >= 80.0 and (beste - tweede >= 5.0 or len(scores) == 1) else "gok"
+    pnaam = str(p.get("product_name_nl") or p.get("product_name") or "").strip()
+    merk = str(p.get("brands") or "").split(",")[0].strip()
+    officieel = pnaam if not merk or merk.lower() in pnaam.lower() else f"{merk} {pnaam}"
+    hoeveel = str(p.get("quantity") or "").strip()
+    code = str(p.get("code") or "").strip()
+    return {
+        "macro": _off_macro(p), "status": status, "score": round(beste),
+        "naam": officieel, "merk": merk, "inhoud": hoeveel, "gewicht_g": _off_gewicht(p), "ean": code,
+        "url": f"https://nl.openfoodfacts.org/product/{code}" if code else "",
+    }
+
+
 def zoek_voeding(
     naam: str,
     winkel: str,
     categorie: str,
     ean: str = "",
     generiek: str = "",
+    bonnaam: str = "",
 ) -> Dict[str, Any]:
-    """Voedingszoektocht voor onbekende producten: NEVO -> OFF -> categorie. (Het productgeheugen komt daarvoor.)"""
-    zoekterm = (generiek or "").strip() or naam
-    nevo_hit = zoek_nevo(zoekterm, categorie=categorie)
-    if not nevo_hit and generiek and generiek.strip() != naam.strip():
-        nevo_hit = zoek_nevo(naam, categorie=categorie)
-    if nevo_hit:
-        macro, status, reden = nevo_hit
-        return {"macro": macro, "voedingsbron": "NEVO", "status": status, "reden": reden}
+    """Voedingszoektocht voor onbekende producten (het productgeheugen komt daarvoor).
 
-    off_hit = zoek_off(zoekterm, ean=ean)
-    if off_hit:
-        macro, status, gevonden_ean = off_hit
-        return {
-            "macro": macro,
-            "voedingsbron": "OFF",
-            "status": status,
-            "reden": "" if status == "ok" else "geen NEVO-match",
-            "ean": gevonden_ean,
-        }
+    Bonregel (bonnaam gegeven): eerst het echte product op Open Food Facts, dan NEVO, dan een
+    twijfelachtige OFF-match, en pas daarna een voorlopige categorie-schatting.
+    Zonder bonnaam (maaltijden): NEVO -> OFF -> categorie.
+    """
+    zoekterm = (generiek or "").strip() or naam
+
+    def _nevo() -> Optional[Tuple[Dict[str, float], str, str]]:
+        hit = zoek_nevo(zoekterm, categorie=categorie)
+        if not hit and generiek and generiek.strip() != naam.strip():
+            hit = zoek_nevo(naam, categorie=categorie)
+        return hit
+
+    if bonnaam:
+        prod = zoek_off_product(naam, bonnaam=bonnaam, winkel=winkel)
+        if prod and prod["status"] == "ok":
+            return {"macro": prod["macro"], "voedingsbron": "OFF", "status": "ok", "reden": "",
+                    "ean": prod["ean"], "off": prod}
+        nevo_hit = _nevo()
+        if nevo_hit and nevo_hit[1] == "ok":
+            return {"macro": nevo_hit[0], "voedingsbron": "NEVO", "status": "ok", "reden": ""}
+        if prod:
+            return {"macro": prod["macro"], "voedingsbron": "OFF", "status": "gok", "ean": "", "off": prod,
+                    "reden": f"Open Food Facts: lijkt op {prod['naam']} ({prod['score']}%), klopt dat?"}
+        if nevo_hit:
+            macro, status, reden = nevo_hit
+            return {"macro": macro, "voedingsbron": "NEVO", "status": status, "reden": reden}
+    else:
+        nevo_hit = _nevo()
+        if nevo_hit:
+            macro, status, reden = nevo_hit
+            return {"macro": macro, "voedingsbron": "NEVO", "status": status, "reden": reden}
+        off_hit = zoek_off(zoekterm, ean=ean)
+        if off_hit:
+            macro, status, gevonden_ean = off_hit
+            return {
+                "macro": macro,
+                "voedingsbron": "OFF",
+                "status": status,
+                "reden": "" if status == "ok" else "geen NEVO-match",
+                "ean": gevonden_ean,
+            }
 
     macro = CATEGORIE_GEMIDDELDEN.get(categorie, CATEGORIE_GEMIDDELDEN["Droog"]).copy()
     macro.setdefault("verzadigd", round(macro["vet"] * VERZADIGD_AANDEEL.get(categorie, 0.35), 1))
-    return {"macro": macro, "voedingsbron": "categorie", "status": "gok", "reden": "geen NEVO-match"}
+    return {"macro": macro, "voedingsbron": "categorie", "status": "gok",
+            "reden": "voorlopig: niet gevonden, schatting op categorie"}

@@ -32,7 +32,7 @@ BRON_LABEL = {
     "barcode": "barcode (Open Food Facts)",
     "antigravity": "Antigravity (internet)",
     "nevo": "NEVO",
-    "ai_nuc": "lokale AI (NUC)",
+    "ai_nuc": "voorlopig (lokale AI)",
 }
 SCHEMA_VERSIE = 2
 
@@ -592,6 +592,11 @@ def koppel_bonnaam(product_id: int, winkel: str, naam_bon: str) -> bool:
     return True
 
 
+def zet_bron_url(product_id: int, url: str) -> None:
+    with get_conn() as conn:
+        conn.execute("UPDATE producten SET bron_url=?, bron_datum=? WHERE id=?", (url or "", date.today().isoformat(), product_id))
+
+
 def registreer_aankoop(product_id: int, winkel: str, prijs: float, datum: str) -> None:
     with get_conn() as conn:
         conn.execute(
@@ -612,6 +617,17 @@ def eenheidsprijs(product_id: int, winkel: str) -> Optional[float]:
             (product_id, winkel or ""),
         ).fetchone()
     return float(r["prijs"]) if r else None
+
+
+def recente_prijzen(product_id: int, winkel: str, n: int = 5) -> List[float]:
+    """De laatste n stukprijzen van dit product in deze winkel (nieuwste eerst)."""
+    with get_conn() as conn:
+        rijen = conn.execute(
+            "SELECT prijs FROM prijzen WHERE product_id=? AND lower(winkel)=lower(?) AND prijs > 0 "
+            "ORDER BY datum DESC, id DESC LIMIT ?",
+            (product_id, winkel or "", n),
+        ).fetchall()
+    return [float(r["prijs"]) for r in rijen]
 
 
 def registreer_gegeten(product_id: int, datum: str) -> None:

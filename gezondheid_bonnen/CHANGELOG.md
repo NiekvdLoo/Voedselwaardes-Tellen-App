@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0
+- Betere productherkenning op bonnen: eerst je eigen productenlijst, dan zoekt de NUC het echte product op Open Food Facts (Nederland, op naam en winkel). Bij een duidelijke match komen de officiële naam, de inhoud van de verpakking, de EAN en een link naar het product mee.
+- Pas als het daar niet staat: NEVO, en anders een schatting op categorie, nu gelabeld als "voorlopig (lokale AI)". Voorlopige producten gaan mee in de wekelijkse controleronde van Antigravity.
+- Prijscheck: wijkt de stukprijs van een bekend product meer dan 20 % af van de vorige keer, dan komt de regel op "nakijken" (andere verpakking?).
+
 ## 0.4.7
 - Bon- en maaltijdregels tonen onder de naam wat het is en de categorie, bijv. "Kaas jong belegen · Zuivel".
 - Aantalregels als "2xX2,19 P" worden ook herkend (dubbele x, losse letter erachter) en nooit meer een product.

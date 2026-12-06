@@ -597,8 +597,8 @@ def _regel_uit_geheugen(
     """Bekend product: waarden uit het geheugen, aantal uit de bon of via de eenheidsprijs."""
     aantal = int(_getal(g.get("aantal")) or 0)
     if aantal <= 0:
-        ref = geheugen.eenheidsprijs(p["id"], winkel)
-        aantal = int(round(prijs / ref)) if ref and prijs > 0 else 1
+        ref0 = geheugen.eenheidsprijs(p["id"], winkel)
+        aantal = int(round(prijs / ref0)) if ref0 and prijs > 0 else 1
         aantal = max(1, min(50, aantal))
     categorie = _basis_categorie(p)
     gewicht_g = float(p.get("gewicht_g") or 0) * aantal
@@ -610,10 +610,16 @@ def _regel_uit_geheugen(
                                             _getal(g.get("gewicht_schatting_g")), categorie)
     zeker = geheugen.BRON_RANG.get(p.get("bron") or "", 0) >= geheugen.BRON_RANG["nevo"]
     status, reden = "ok", ""
+    # prijscheck: wijkt de stukprijs meer dan 20 % af van ALLE recente prijzen, dan is het misschien een ander pak
+    eerder = geheugen.recente_prijzen(p["id"], winkel)
+    stukprijs = prijs / aantal if prijs > 0 else 0.0
     if herkomst == "geheugen_fuzzy":
         status, reden = "gok", reden_fuzzy
+    elif eerder and stukprijs and all(abs(stukprijs - x) / x > 0.20 for x in eerder):
+        euro = lambda x: f"€{x:.2f}".replace(".", ",")
+        status, reden = "gok", f"prijs wijkt af ({euro(stukprijs)} i.p.v. {euro(eerder[0])}), andere verpakking?"
     elif not zeker:
-        status, reden = "gok", "AI-schatting (NUC), nog niet bevestigd"
+        status, reden = "gok", "voorlopig: schatting lokale AI, nog niet bevestigd"
     elif geschat:
         status, reden = "gok", "gewicht geschat"
     return {
@@ -726,14 +732,24 @@ def _sla_bonregels_op(
             gewicht_g, gewicht_geschat = bepaal_gewicht(
                 naam_voluit, generiek, aantal, eenheid, _getal(g.get("inhoud")), _getal(g.get("gewicht_schatting_g")), categorie
             )
-            voed = zoek_voeding(naam_voluit, winkel, categorie, generiek=generiek)
+            voed = zoek_voeding(naam_voluit, winkel, categorie, generiek=generiek, bonnaam=bonnaam)
             macro = voed["macro"]
             status = voed["status"]
             reden = voed.get("reden") or ""
+            off = voed.get("off") if status == "ok" else None
+            g_leer = g
+            if off:
+                # echt product gevonden: officiele naam en inhoud van de verpakking gebruiken
+                naam_voluit = off["naam"]
+                g_leer = {**g, "naam_voluit": off["naam"], "merk": off.get("merk") or g.get("merk") or ""}
+                if gewicht_geschat and off.get("gewicht_g"):
+                    gewicht_g, gewicht_geschat = float(off["gewicht_g"]) * aantal, False
             if status == "ok" and gewicht_geschat:
                 status, reden = "gok", "gewicht geschat"
-            variant = geheugen.leer_nieuw_uit_bon(g, winkel, categorie, gewicht_g, aantal, macro,
+            variant = geheugen.leer_nieuw_uit_bon(g_leer, winkel, categorie, gewicht_g, aantal, macro,
                                                   voed["voedingsbron"], ean=str(voed.get("ean") or ""))
+            if off and off.get("url"):
+                geheugen.zet_bron_url(variant["id"], off["url"])
             r = {
                 "product_id": variant["id"], "naam": naam_voluit, "aantal": aantal, "gewicht_g": gewicht_g,
                 "categorie": categorie, "macro": macro, "voedingsbron": voed["voedingsbron"], "status": status,

@@ -13,7 +13,7 @@
   const BRON = {
     hand: ["door jou bevestigd", "var(--acc)"], etiket: ["etiketfoto", "var(--gr-dot)"],
     barcode: ["barcode (Open Food Facts)", "var(--gr-dot)"], nevo: ["NEVO", "var(--gr-dot)"],
-    ai_nuc: ["lokale AI (NUC)", "var(--ai)"], antigravity: ["Antigravity (internet)", "var(--ai)"],
+    ai_nuc: ["voorlopig (lokale AI)", "var(--ai)"], antigravity: ["Antigravity (internet)", "var(--ai)"],
   };
   const NV = [["kcal", "Energie (kcal)"], ["vet", "Vetten (g)"], ["verzadigd", "waarvan verzadigd", 1], ["onv", "waarvan onverzadigd", 1, 1],
     ["kh", "Koolhydraten (g)"], ["suiker", "waarvan suikers", 1], ["vezel", "Vezels (g)"], ["eiwit", "Eiwitten (g)"], ["zout", "Zout (g)"]];
@@ -165,6 +165,7 @@
       const basissen = st.data.basis.filter((y) => y.soort !== "gerecht");
       ed.innerHTML = `<div class="edk"><div><h2>${esc(x.naam)}</h2><div class="sub">${herk(x)} · <i class="st-dot" style="background:${bronInfo(x)[1]}"></i>${esc(bronInfo(x)[0])} · ${x.keer_gekocht}× gekocht</div></div><button class="x" id="pX" aria-label="Sluiten">×</button></div>
         ${aiBlok(x)}
+        ${x.bron === "barcode" && /^https:\/\/[a-z]+\.openfoodfacts\.org\//.test(x.bron_url || "") ? `<div class="hist">Gevonden op <a href="${esc(x.bron_url)}" target="_blank" rel="noopener">Open Food Facts</a></div>` : ""}
         <div class="fg">
           <label class="full">Productnaam<input id="pNaam" value="${esc(x.naam)}"></label>
           ${veld(x, "merk", "Merk", `<input id="pMerk" value="${esc(x.merk || "")}" placeholder="merkloos">`)}
