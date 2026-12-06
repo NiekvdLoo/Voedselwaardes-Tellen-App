@@ -254,7 +254,7 @@
           <button class="btn" data-ms="${b.id}" style="min-height:36px;padding:6px 12px">Bewaar</button></div>` : ""}
         ${isO ? `<table><thead><tr><th>Product</th><th class="n hide-s">Gewicht</th><th class="n">kcal</th><th class="n hide-s">E / K / V</th><th class="n">Deel</th></tr></thead>
           <tbody>${rs.map((r) => `<tr class="l${state.selRegelId === r.id ? " sel" : ""}${r.uit ? " uit" : ""}" data-r="${r.id}" tabindex="0">
-            <td><i class="st-dot" style="background:${KL[r.status] || "var(--k)"}"></i>${esc(r.naam)}${r.foto_pad ? " 📷" : ""}</td>
+            <td><i class="st-dot" style="background:${KL[r.status] || "var(--k)"}"></i>${esc(r.naam)}${r.foto_pad ? " 📷" : ""}${watHetIs(r)}</td>
             <td class="n hide-s">${r.gewicht_g ? nf(r.gewicht_g) + " g" : "–"}</td>
             <td class="n">${nf(totMacro(r, "kcal"))}</td>
             <td class="n hide-s">${nf(totMacro(r, "eiwit"))} / ${nf(totMacro(r, "kh"))} / ${nf(totMacro(r, "vet"))}</td>
@@ -357,6 +357,15 @@
 
   function openBon() {
     $("dlgBon").classList.add("on");
+  }
+
+  // onder de naam: wat het is en de categorie, bijv. "Kaas jong belegen · Zuivel"
+  function watHetIs(r) {
+    const wat = (r.wat_het_is || "").trim();
+    const delen = [];
+    if (wat && wat.toLowerCase() !== String(r.naam || "").trim().toLowerCase()) delen.push(esc(wat));
+    if (r.categorie) delen.push(esc(r.categorie));
+    return delen.length ? `<div class="wat">${delen.join(" · ")}</div>` : "";
   }
 
   function checkOpenActie() {

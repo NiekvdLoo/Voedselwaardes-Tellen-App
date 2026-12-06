@@ -23,7 +23,7 @@ from .voeding import zoek_off
 
 log = logging.getLogger("bonnen")
 
-VERSIE = "0.4.6"
+VERSIE = "0.4.7"
 app = FastAPI(title="Voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
@@ -187,7 +187,10 @@ def api_bonnen(
         alle_regels = [
             dict(r)
             for r in conn.execute(
-                "SELECT r.*, b.datum, b.aangemaakt, b.winkel FROM regels r JOIN bonnen b ON b.id = r.bon_id"
+                "SELECT r.*, b.datum, b.aangemaakt, b.winkel, pb.naam AS wat_het_is "
+                "FROM regels r JOIN bonnen b ON b.id = r.bon_id "
+                "LEFT JOIN producten p ON p.id = r.product_id "
+                "LEFT JOIN producten pb ON pb.id = COALESCE(p.basis_id, p.id)"
             ).fetchall()
         ]
     duren = effectieve_dagen_map(alle_regels)

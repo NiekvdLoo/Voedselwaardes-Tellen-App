@@ -624,11 +624,14 @@ def _regel_uit_geheugen(
     }
 
 
-_ALLEEN_AANTAL = re.compile(r"^\s*(\d{1,2})\s*[xX×*]\s*(?:€\s*)?(\d{1,4}(?:[.,]\d{1,2})?)\s*(?:€|eur)?\s*$")
+_ALLEEN_AANTAL = re.compile(
+    r"^\s*(\d{1,2})\s*[xX×*]{1,2}\s*(?:€\s*)?(\d{1,4}(?:[.,]\d{1,2})?)\s*(?:€|eur|[A-Za-z])?\s*$"
+)
 
 
 def _letters(tekst: str) -> int:
-    return len(re.sub(r"[^A-Za-zÀ-ÿ]", "", re.sub(r"(?<=\d)\s*[xX]\s*(?=\d)", "", tekst or "")))
+    """Aantal echte letters; de x van '2x' telt niet mee ('2xX2,19 P' heeft er 1)."""
+    return len(re.sub(r"[^A-Za-zÀ-ÿ]|[xX×]", "", tekst or ""))
 
 
 def _voeg_aantalregels_samen(regels: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

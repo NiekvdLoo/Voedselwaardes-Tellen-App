@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.7
+- Bon- en maaltijdregels tonen onder de naam wat het is en de categorie, bijv. "Kaas jong belegen · Zuivel".
+- Aantalregels als "2xX2,19 P" worden ook herkend (dubbele x, losse letter erachter) en nooit meer een product.
+- Controleronde: `controle_import` kan met `"regels_bijwerken": true` ook de bestaande regels van een product bijwerken (handmatige regels blijven).
+
 ## 0.4.6
 - Na een herstart of update midden in de verwerking worden bonnen die op "wachtrij" of "bezig" bleven staan automatisch opnieuw verwerkt (voorheen bleven ze leeg hangen).
 

@@ -1108,7 +1108,7 @@ def controle_export() -> Dict[str, Any]:
     basis_naam = {p["id"]: p["naam"] for p in alle if p["niveau"] == "basis"}
     return {
         "uitleg": "Controleer per product de velden met bron 'nuc'. Stuur terug via POST /api/producten/controle_import "
-                  "als {\"producten\": [{\"id\": .., \"velden\": {..}, \"bron_url\": \"..\"}]}. Velden: naam, merk, winkel, "
+                  "als {\"producten\": [{\"id\": .., \"velden\": {..}, \"bron_url\": \"..\", \"regels_bijwerken\": true}]}. Velden: naam, merk, winkel, "
                   "categorie, subcategorie, gewicht_g, kcal, eiwit, kh, suiker, vet, verzadigd, vezel, zout (per 100 g).",
         "producten": [{
             "id": p["id"], "niveau": p["niveau"], "basis": basis_naam.get(p["basis_id"]) if p["basis_id"] else None,
@@ -1142,6 +1142,16 @@ def controle_import(items: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
         if not mag_overschrijven(p["bron"], "antigravity"):
             velden = {k: v for k, v in velden.items() if k not in MACRO_KEYS}
         gew = werk_bij(pid, velden, "antigravity", bron_url=str(it.get("bron_url") or ""))
+        macro_nieuw = {k: velden[k] for k in MACRO_KEYS if k in velden and k in gew}
+        if it.get("regels_bijwerken") and macro_nieuw:
+            # bestaande bon- en maaltijdregels van dit product meenemen (handmatige regels van Niek niet)
+            with get_conn() as conn:
+                conn.execute(
+                    f"UPDATE regels SET {', '.join(f'{k} = ?' for k in macro_nieuw)}, voedingsbron = 'antigravity', "
+                    "status = CASE WHEN status = 'gok' THEN 'ok' ELSE status END, reden = '' "
+                    "WHERE product_id = ? AND status != 'hand'",
+                    (*[float(v or 0) for v in macro_nieuw.values()], pid),
+                )
         with get_conn() as conn:
             conn.execute("UPDATE producten SET controle_gevraagd=0 WHERE id=?", (pid,))
         if gew:

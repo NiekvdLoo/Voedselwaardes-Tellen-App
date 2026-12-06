@@ -313,3 +313,4 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .zoek:focus-v
   .bh { padding: 14px 14px; }
   .cmp { grid-template-columns: minmax(0, 1fr); }
 }
+.wat { font-size: 12px; color: var(--mut); margin: 1px 0 0 15px; font-weight: 400; }
