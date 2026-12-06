@@ -126,6 +126,38 @@ def herstel_blauwe_regels(uitvoeren: bool) -> Dict[str, Any]:
     return {"uitgevoerd": bool(uitvoeren), "aantal": len(lijst), "regels": lijst}
 
 
+# twijfel die alleen over de voedingswaarden ging: weg zodra het product gecontroleerd is
+_WAARDE_REDENEN = ("maaltijd geschat", "portie geschat", "voorlopig", "AI-schatting", "geen NEVO-match",
+                   "NEVO-match onzeker", "Open Food Facts: lijkt op")
+_BETROUWBAAR = ("antigravity", "nevo", "barcode", "etiket", "hand")
+
+
+def sync_gecontroleerde_regels() -> int:
+    """Regels op "gok" waarvan alleen de voedingswaarden twijfelachtig waren en waarvan het product inmiddels
+    gecontroleerd is: waarden van het product overnemen en op groen zetten. Gewicht, deel en dagen blijven."""
+    with get_conn() as conn:
+        rijen = [dict(r) for r in conn.execute(
+            "SELECT r.id, r.reden, " + ", ".join(f"p.{k}" for k in geheugen.MACRO_KEYS) + ", p.bron "
+            "FROM regels r JOIN producten p ON p.id = r.product_id WHERE r.status = 'gok'"
+        ).fetchall()]
+        n = 0
+        for r in rijen:
+            reden = (r["reden"] or "").strip()
+            # lege reden: oudere versies gaven bij maaltijden geen reden mee, dat was ook twijfel over de waarden
+            if r["bron"] not in _BETROUWBAAR or (reden and not reden.startswith(_WAARDE_REDENEN)):
+                continue
+            vb = "antigravity" if r["bron"] == "antigravity" else geheugen.BRON_LABEL.get(r["bron"], r["bron"])
+            conn.execute(
+                f"UPDATE regels SET {', '.join(f'{k} = ?' for k in geheugen.MACRO_KEYS)}, status = 'ok', reden = '', "
+                "voedingsbron = ? WHERE id = ?",
+                (*[float(r[k] or 0) for k in geheugen.MACRO_KEYS], vb, r["id"]),
+            )
+            n += 1
+    if n:
+        log.info("%d regels groen gezet: product is gecontroleerd", n)
+    return n
+
+
 def _verwerk_antwoord(data: Dict[str, Any]) -> Dict[str, Any]:
     if isinstance(data.get("herstel_blauwe_regels"), dict):
         return {"herstel_blauwe_regels": herstel_blauwe_regels(bool(data["herstel_blauwe_regels"].get("uitvoeren")))}
@@ -207,6 +239,7 @@ def ronde() -> None:
             shutil.move(pad, os.path.join(MAP, "fout", fn))
             _schrijf_atomisch(os.path.join(MAP, "fout", fn[:-5] + ".fout.json"), {"fout": str(e)[:300]})
             log.warning("Antwoord %s afgekeurd: %s", fn, e)
+    sync_gecontroleerde_regels()
     _schrijf_atomisch(os.path.join(MAP, "te_controleren.json"), maak_lijst())
 
 

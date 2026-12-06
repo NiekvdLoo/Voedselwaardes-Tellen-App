@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.5.7
+- Regels op "gok" waarbij alleen de voedingswaarden twijfelachtig waren (bijv. "maaltijd geschat", "portie geschat", "voorlopig", of geen reden bij oudere maaltijden) worden automatisch groen zodra het product gecontroleerd is (Antigravity, NEVO, barcode, etiket of door jou). Ze krijgen dan de waarden van het product; gewicht, deel en dagen blijven. Twijfel over prijs, gewicht of de som van de bon blijft staan.
+
 ## 0.5.6
 - Fix: vragen over producten die je verwijderd hebt, verdwijnen nu ook uit `wacht_op_niek` in de brievenbus.
 
