@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.4
+- Bonregels met alleen een aantal en prijs (zoals "2x3,19" of "2x415" op een Jumbo-bon) worden niet meer als product opgeslagen. Ze worden gekoppeld aan het artikel ernaast (aantal, en bedrag als dat alleen de stukprijs was). Een regel zonder letters wordt nooit een product.
+- Instructies voor de lokale AI (tekst en foto) zeggen dit ook expliciet.
+
 ## 0.4.3
 - Naam in de zijbalk en de app: **Voeding** (was Bonnen en voeding), icoon bestek (`mdi:silverware-fork-knife`). Het paneelpad `/f7f53160_gezondheid_bonnen` blijft hetzelfde.
 

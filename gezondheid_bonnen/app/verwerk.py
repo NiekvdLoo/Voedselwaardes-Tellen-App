@@ -40,7 +40,8 @@ PROMPT = """Je krijgt een Nederlandse kassabon (tekst). Haal ALLE artikelregels 
 Regels:
 - bedrag = het regelbedrag (bij "2 x 0,49" is het bedrag 0.98 en aantal 2); korting en statiegeld-inname negatief.
 - voeding = false voor statiegeld, korting/actie, tassen, schoonmaak, verzorging en andere non-food; anders true.
-- Een regel als "6 x 0,74 €" boven een product hoort bij dat product (aantal 6), niet als losse regel.
+- Een regel als "6 x 0,74 €" of "2x3,19" (alleen aantal en prijs, geen productnaam) hoort bij het product
+  ernaast (aantal 6), en is NOOIT een eigen regel. omschrijving en naam_voluit bevatten altijd een productnaam met letters.
 - Neem geen subtotaal, totaal, betaalregels, BTW, punten of zegels op als regel.
 - De prijs staat aan het EIND van een artikelregel. Een getal van 3 of 4 cijfers zonder komma aan het eind is een
   prijs in centen: "175" = 1.75, "1361" = 13.61.
@@ -60,8 +61,10 @@ Voorbeelden (verzonnen):
 
 VISIE_BON_PROMPT = """Je krijgt een Nederlandse kassabon (afbeelding). Haal ALLE artikelregels eruit die echt op de bon staan, ook kortingen (negatief bedrag) en statiegeld.
 Neem geen subtotaal, totaal, betaalregels, BTW, punten of zegels op.
+Een regel met alleen een aantal en een prijs (bijv. "2 x 3,19" of "2x415") is GEEN artikel: tel hem bij het artikel
+ernaast op (bedrag = aantal x stukprijs) en zet "aantal" bij dat artikel. "naam" bevat altijd letters.
 Geef alleen JSON in deze vorm:
-{"winkel": "...", "regels": [{"naam": "productnaam zoals op de bon", "bedrag": 1.23}], "twee_bonnen": false}
+{"winkel": "...", "regels": [{"naam": "productnaam zoals op de bon", "aantal": 1, "bedrag": 1.23}], "twee_bonnen": false}
 Zet "twee_bonnen": true alleen als er duidelijk twee losse bonnen naast elkaar op de foto staan."""
 
 MAALTIJD_VISIE_PROMPT = """Bekijk deze foto van een maaltijd, snack of menukaart.
@@ -611,6 +614,49 @@ def _regel_uit_geheugen(
     }
 
 
+_ALLEEN_AANTAL = re.compile(r"^\s*(\d{1,2})\s*[xX×*]\s*(?:€\s*)?(\d{1,4}(?:[.,]\d{1,2})?)\s*(?:€|eur)?\s*$")
+
+
+def _letters(tekst: str) -> int:
+    return len(re.sub(r"[^A-Za-zÀ-ÿ]", "", re.sub(r"(?<=\d)\s*[xX]\s*(?=\d)", "", tekst or "")))
+
+
+def _voeg_aantalregels_samen(regels: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Regels als '2x3,19' of '2 x 415' zijn geen artikel maar 'aantal x stukprijs' van het artikel ernaast.
+    Koppel ze aan dat artikel (eerst het artikel waarvan het bedrag klopt, anders het volgende, anders het vorige).
+    Een regel zonder letters wordt nooit een product."""
+    regels = [dict(g) for g in regels if isinstance(g, dict)]
+    naam = lambda g: str(g.get("omschrijving") or g.get("naam_voluit") or g.get("naam") or "")
+    uit: List[Dict[str, Any]] = []
+    i = 0
+    while i < len(regels):
+        g = regels[i]
+        n = naam(g)
+        if _letters(n) >= 2:
+            uit.append(g)
+            i += 1
+            continue
+        m = _ALLEEN_AANTAL.match(n)
+        if m:
+            aantal = int(m.group(1))
+            ruw = m.group(2)
+            stuk = float(ruw.replace(",", ".")) if ("," in ruw or "." in ruw) else int(ruw) / 100.0
+            totaal = round(aantal * stuk, 2)
+            vorige = uit[-1] if uit else None
+            volgende = regels[i + 1] if i + 1 < len(regels) and _letters(naam(regels[i + 1])) >= 2 else None
+            klopt = lambda x: x is not None and abs((_getal(x.get("bedrag")) or 0) - totaal) < 0.02
+            doel = vorige if klopt(vorige) else volgende if klopt(volgende) else (volgende or vorige)
+            if doel is not None:
+                doel["aantal"] = aantal
+                if not (_getal(doel.get("bedrag")) or 0):
+                    doel["bedrag"] = totaal
+                elif not klopt(doel) and abs((_getal(doel.get("bedrag")) or 0) - stuk) < 0.02:
+                    doel["bedrag"] = totaal  # het artikel had alleen de stukprijs
+        # regel zonder letters (aantal/prijs, ruis): nooit als product opslaan
+        i += 1
+    return uit
+
+
 def _sla_bonregels_op(
     bon_id: int,
     winkel: str,
@@ -626,6 +672,7 @@ def _sla_bonregels_op(
     """Eerst het productgeheugen (exact, dan bijna gelijk); alleen onbekende regels via NEVO/OFF + leren."""
     opgeslagen: List[Tuple[Any, ...]] = []
     aankopen: List[Tuple[int, float]] = []
+    regels_raw = _voeg_aantalregels_samen(regels_raw)
     for g in regels_raw:
         omschr = str(g.get("omschrijving") or "").strip()
         naam_voluit = str(g.get("naam_voluit") or omschr).strip()
