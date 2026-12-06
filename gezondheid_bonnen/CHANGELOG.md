@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.14
+- `regels_aanpassen` met `nieuw_product`: hing een bonregel aan het verkeerde product en bestaat het juiste nog niet, dan maakt de controle het juiste product aan (met gewicht per stuk en voedingswaarden) en koppelt de regel eraan.
+- Bij een andere koppeling gaat de bonnaam voortaan naar het juiste product, zodat volgende bonnen meteen goed zijn.
+
 ## 0.5.13
 - Controle corrigeert ook gewichten: zet Antigravity het gewicht per stuk/verpakking van een product goed, dan krijgen de bonregels die aantal × het oude gewicht hadden het nieuwe gewicht.
 - Brievenbus `regels_aanpassen`: gewicht, aantal of gekoppeld product van een losse bonregel corrigeren (met naamcontrole). `bon_regels`: alle regels van een bon bekijken.

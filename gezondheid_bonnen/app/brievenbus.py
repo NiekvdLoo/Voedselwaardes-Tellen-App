@@ -39,7 +39,10 @@ UITLEG = (
     "Controleer ook gewicht_g (gewicht per stuk of verpakking): bonregels die aantal x dat gewicht hebben, krijgen het "
     "nieuwe gewicht vanzelf. Klopt een losse bonregel niet (verkeerd gewicht, aantal of verkeerd product gekoppeld): "
     '{"regels_aanpassen": [{"regel_id": .., "naam_bevat": "..", "gewicht_g": .., "aantal": .., "product_id": ..}]} '
-    "(alleen de velden die moeten veranderen; naam_bevat = een stukje van de bonnaam, als controle). "
+    "(alleen de velden die moeten veranderen; naam_bevat = een stukje van de bonnaam, als controle). Hoort de bonnaam "
+    'bij een product dat nog niet bestaat: "nieuw_product": {"naam", "merk", "categorie", "gewicht_g" (per stuk), '
+    '"kcal", "eiwit", "kh", "suiker", "vet", "verzadigd", "vezel", "zout" (per 100 g), "bron_url"} in plaats van product_id; '
+    "de bonnaam gaat dan voortaan naar dat product. "
     'Alle regels van een bon bekijken: {"bon_regels": {"bon_id": ..}}.'
 )
 
@@ -347,6 +350,26 @@ def regels_aanpassen(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             uit.append({"regel_id": rid, "fout": f"naam_bevat '{controle}' past niet bij '{r['naam']}'; niets veranderd"})
             continue
         sets: Dict[str, Any] = {}
+        with get_conn() as conn:
+            w = conn.execute("SELECT winkel FROM bonnen WHERE id = ?", (r["bon_id"],)).fetchone()
+        winkel = w["winkel"] if w else ""
+        if isinstance(it.get("nieuw_product"), dict):
+            # het gekoppelde product was een ander product: maak het juiste aan (gecontroleerd door Antigravity)
+            np_ = it["nieuw_product"]
+            macro = {k: float((np_.get("waarden_per_100g") or np_).get(k) or 0) for k in geheugen.MACRO_KEYS}
+            if not str(np_.get("naam") or "").strip() or not macro["kcal"] or not float(np_.get("gewicht_g") or 0):
+                uit.append({"regel_id": rid, "fout": "nieuw_product mist naam, gewicht_g of kcal; niets veranderd"})
+                continue
+            n = max(1, int(it.get("aantal") or r["aantal"] or 1))
+            g = {"omschrijving": r.get("bonnaam") or r["naam"], "naam_voluit": str(np_["naam"]).strip(),
+                 "merk": str(np_.get("merk") or ""), "generiek": str(np_.get("generiek") or np_["naam"])}
+            v = geheugen.leer_nieuw_uit_bon(g, winkel, str(np_.get("categorie") or r["categorie"]),
+                                            float(np_["gewicht_g"]) * n, n, macro, "antigravity", ean=str(np_.get("ean") or ""))
+            geheugen.werk_bij(v["id"], {"naam": str(np_["naam"]).strip(), "gewicht_g": float(np_["gewicht_g"]), **macro},
+                              "antigravity", bron_url=str(np_.get("bron_url") or ""))
+            it = {**it, "product_id": v["id"]}
+            if not it.get("gewicht_g"):
+                it["gewicht_g"] = float(np_["gewicht_g"]) * n
         if it.get("product_id"):
             p = geheugen.product(int(it["product_id"]))
             if not p:
@@ -361,9 +384,8 @@ def regels_aanpassen(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 if _gecontroleerd(p["bron"], p.get("eigen_waarden")):
                     sets.update(status="ok", reden="")
             if r.get("bonnaam") and r["hand_toegevoegd"] == 0 and p["niveau"] == "variant":
-                with get_conn() as conn:
-                    w = conn.execute("SELECT winkel FROM bonnen WHERE id = ?", (r["bon_id"],)).fetchone()
-                geheugen.koppel_bonnaam(p["id"], w["winkel"] if w else "", r["bonnaam"])
+                # deze bonnaam hoort voortaan bij het juiste product, ook op volgende bonnen
+                geheugen.verplaats_bonnaam(p["id"], winkel, r["bonnaam"])
         if it.get("aantal"):
             sets["aantal"] = max(1, int(it["aantal"]))
         if it.get("gewicht_g"):

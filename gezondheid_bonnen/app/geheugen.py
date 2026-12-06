@@ -619,6 +619,17 @@ def koppel_bonnaam(product_id: int, winkel: str, naam_bon: str) -> bool:
     return True
 
 
+def verplaats_bonnaam(product_id: int, winkel: str, naam_bon: str) -> None:
+    """Deze bonnaam hoort voortaan bij dit product (ook als hij eerder aan een ander product hing)."""
+    nn = norm_naam(naam_bon)
+    if not nn:
+        return
+    with get_conn() as conn:
+        conn.execute("DELETE FROM bonnamen WHERE lower(winkel)=lower(?) AND naam_norm=?", (winkel or "", nn))
+        conn.execute("INSERT INTO bonnamen (product_id, winkel, naam_norm, naam_bon) VALUES (?, ?, ?, ?)",
+                     (product_id, winkel or "", nn, naam_bon.strip()))
+
+
 def zet_bron_url(product_id: int, url: str) -> None:
     with get_conn() as conn:
         conn.execute("UPDATE producten SET bron_url=?, bron_datum=? WHERE id=?", (url or "", date.today().isoformat(), product_id))
