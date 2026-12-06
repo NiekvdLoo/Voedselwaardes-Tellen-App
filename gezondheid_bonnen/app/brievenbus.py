@@ -18,7 +18,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Dict, List
 
 from . import geheugen
-from .db import UPLOADS_DIR, get_conn
+from .db import UPLOADS_DIR, get_conn, get_instelling, set_instelling
 
 log = logging.getLogger("brievenbus")
 
@@ -174,6 +174,25 @@ def sync_gecontroleerde_regels() -> int:
     return n_waarden + n_groen
 
 
+def blauw_naar_groen_eenmalig() -> int:
+    """Eenmalig (0.5.9): tot 0.5.4 werd een regel ook blauw als je alleen je deel (%) aanpaste.
+    Blauwe regels waarvan de voedingswaarden gelijk zijn aan een gecontroleerd product (niet door jou
+    vastgelegd) komen dus uit een controle: die worden groen. Daarna geldt weer: jij past aan = blauw."""
+    if get_instelling("blauw_naar_groen_059", "") == "klaar":
+        return 0
+    with get_conn() as conn:
+        rijen = [dict(r) for r in conn.execute(
+            "SELECT r.id, " + ", ".join(f"r.{k} AS r_{k}, p.{k} AS p_{k}" for k in geheugen.MACRO_KEYS)
+            + ", p.bron FROM regels r JOIN producten p ON p.id = r.product_id WHERE r.status = 'hand'"
+        ).fetchall()]
+        ids = [r["id"] for r in rijen if r["bron"] in _BETROUWBAAR and r["bron"] != "hand" and not any(
+            abs(float(r[f"r_{k}"] or 0) - float(r[f"p_{k}"] or 0)) > 0.05 for k in geheugen.MACRO_KEYS)]
+        conn.executemany("UPDATE regels SET status = 'ok', reden = '' WHERE id = ?", [(i,) for i in ids])
+    set_instelling("blauw_naar_groen_059", "klaar")
+    log.info("Eenmalig: %d blauwe regels met gecontroleerde waarden groen gezet", len(ids))
+    return len(ids)
+
+
 def twijfel_overzicht() -> List[Dict[str, Any]]:
     """Alle regels die nog op 'gok' staan, met de reden en het product, zodat zichtbaar is waarom."""
     with get_conn() as conn:
@@ -266,6 +285,7 @@ def ronde() -> None:
             shutil.move(pad, os.path.join(MAP, "fout", fn))
             _schrijf_atomisch(os.path.join(MAP, "fout", fn[:-5] + ".fout.json"), {"fout": str(e)[:300]})
             log.warning("Antwoord %s afgekeurd: %s", fn, e)
+    blauw_naar_groen_eenmalig()
     sync_gecontroleerde_regels()
     _schrijf_atomisch(os.path.join(MAP, "te_controleren.json"), maak_lijst())
 

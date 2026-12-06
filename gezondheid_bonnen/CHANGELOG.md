@@ -1,6 +1,7 @@
 # Changelog
 
 ## 0.5.9
+- Eenmalig: blauwe regels waarvan de voedingswaarden gelijk zijn aan een gecontroleerd product (niet door jou vastgelegd) worden groen. Die werden tot 0.5.4 ten onrechte blauw door alleen het percentage aan te passen. Daarna geldt: jij past aan = blauw, uit een controle = groen.
 - Bonregels op "gewicht geschat" krijgen automatisch de echte inhoud van de verpakking zodra de variant gecontroleerd is (aantal × inhoud), en worden dan groen.
 
 ## 0.5.8
