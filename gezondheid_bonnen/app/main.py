@@ -18,12 +18,12 @@ from . import geheugen
 from .db import FOTOS_DIR, UPLOADS_DIR, get_conn, get_instelling, init_db, set_instelling
 from .duur import dag_detail, effectief_deel, effectieve_dagen_map, weekoverzicht
 from .ha_push import lees_state, start_ha_push_loop, trigger_push
-from .verwerk import get_status, start_worker, voeg_toe_aan_wachtrij
+from .verwerk import get_status, splits_maaltijdtekst, start_worker, voeg_toe_aan_wachtrij
 from .voeding import zoek_off
 
 log = logging.getLogger("bonnen")
 
-VERSIE = "0.5.0"
+VERSIE = "0.5.1"
 app = FastAPI(title="Voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
@@ -208,7 +208,13 @@ def api_bonnen(
         if nakijken is True and not b["nakijken"]:
             continue
         b["heeft_upload"] = bool(b["upload_pad"] and os.path.isfile(b["upload_pad"]))
+        b["upload_pdf"] = b["upload_pad"].lower().endswith(".pdf") if b["heeft_upload"] else False
         b.pop("upload_pad", None)
+        if b["soort"] == "maaltijd":
+            try:
+                b["jouw_tekst"] = str(json.loads(b.get("extra_json") or "{}").get("tekst") or "")
+            except Exception:
+                b["jouw_tekst"] = ""
         regels = regels_per_bon.get(b["id"], [])
         if b["status"] == "klaar":
             if onzeker:
@@ -261,7 +267,12 @@ async def api_post_maaltijd(
     portie: float = Form(100.0),
     soorten: str = Form("[]"),
     fotos: List[UploadFile] = File(default=[]),
+    onderdelen: str = Form(""),
 ) -> Dict[str, Any]:
+    try:
+        ond = [o for o in (json.loads(onderdelen) if onderdelen else []) if isinstance(o, dict)][:30]
+    except Exception:
+        ond = []
     if not tekst.strip() and not fotos:
         raise HTTPException(status_code=400, detail="Typ een omschrijving of voeg minstens één foto toe")
     os.makedirs(FOTOS_DIR, exist_ok=True)
@@ -280,7 +291,7 @@ async def api_post_maaltijd(
         opgeslagen_fotos.append({"soort": f_soort, "pad": doel})
 
     nu_datum = datetime.now().strftime("%Y-%m-%d")
-    extra_json = json.dumps({"tekst": tekst.strip(), "portie": portie, "fotos": opgeslagen_fotos})
+    extra_json = json.dumps({"tekst": tekst.strip(), "portie": portie, "fotos": opgeslagen_fotos, "onderdelen": ond})
     with get_conn() as conn:
         cur = conn.execute(
             """
@@ -293,6 +304,23 @@ async def api_post_maaltijd(
     voeg_toe_aan_wachtrij(bon_id)
     trigger_push()
     return {"id": bon_id, "status": "wachtrij"}
+
+
+@app.post("/api/maaltijd/splits")
+def api_maaltijd_splits(tekst: str = Form("")) -> Dict[str, Any]:
+    """Getypte maaltijd eerst splitsen, zodat je de onderdelen en hoeveelheden kunt nakijken."""
+    return splits_maaltijdtekst(tekst)
+
+
+@app.get("/api/bon/{bon_id}/upload")
+def api_bon_upload(bon_id: int) -> FileResponse:
+    """De originele foto of pdf van een bon (30 dagen bewaard)."""
+    with get_conn() as conn:
+        b = conn.execute("SELECT upload_pad FROM bonnen WHERE id = ?", (bon_id,)).fetchone()
+    pad = b["upload_pad"] if b else ""
+    if not pad or not os.path.isfile(pad) or os.path.dirname(os.path.abspath(pad)) != os.path.abspath(UPLOADS_DIR):
+        raise HTTPException(status_code=404, detail="Bon is niet meer bewaard (na 30 dagen opgeruimd)")
+    return FileResponse(pad, headers={"Cache-Control": "private, max-age=3600"})
 
 
 @app.delete("/api/bon/{bon_id}")

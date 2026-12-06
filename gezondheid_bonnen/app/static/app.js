@@ -19,6 +19,7 @@
     q: "",
     selRegelId: null,
     openBonnen: new Set(),
+    bonBeeld: new Set(),
     standaardDeel: 50,
     weekVan: null,
     dag: null,
@@ -26,6 +27,7 @@
   };
   let mFotos = [];
   let mPortie = 100;
+  let mOnd = null; // gesplitste onderdelen van een getypte maaltijd, nog niet opgeslagen
   let bSoort = "foto_bon";
   let pollTimer = null;
 
@@ -252,6 +254,10 @@
           <input placeholder="Winkel" data-mw="${b.id}" value="${esc(b.winkel)}">
           <input type="date" data-md="${b.id}" value="${esc(b.datum)}">
           <button class="btn" data-ms="${b.id}" style="min-height:36px;padding:6px 12px">Bewaar</button></div>` : ""}
+        ${isO && b.jouw_tekst ? `<div class="jouw-tekst">Jij schreef: “${esc(b.jouw_tekst)}”</div>` : ""}
+        ${isO && b.heeft_upload ? `<div class="bon-top">${b.upload_pdf ? `<a class="btn sec2 klein" href="api/bon/${b.id}/upload" target="_blank" rel="noopener">Bon bekijken (pdf)</a>`
+          : `<button class="btn sec2 klein" data-bb="${b.id}">${state.bonBeeld.has(b.id) ? "Bon verbergen" : "Bon bekijken"}</button>`}</div>` : ""}
+        ${isO && state.bonBeeld.has(b.id) && b.heeft_upload && !b.upload_pdf ? `<div class="bon-beeld"><img src="api/bon/${b.id}/upload" alt="Foto van de bon"></div>` : ""}
         ${isO ? `<table><thead><tr><th>Product</th><th class="n hide-s">Gewicht</th><th class="n">kcal</th><th class="n hide-s">E / K / V</th><th class="n">Deel</th></tr></thead>
           <tbody>${rs.map((r) => `<tr class="l${state.selRegelId === r.id ? " sel" : ""}${r.uit ? " uit" : ""}" data-r="${r.id}" tabindex="0">
             <td><i class="st-dot" style="background:${KL[r.status] || "var(--k)"}"></i>${esc(r.naam)}${r.foto_pad ? " 📷" : ""}${watHetIs(r)}</td>
@@ -350,9 +356,27 @@
     mPortie = 100;
     $("mt").value = "";
     $("th").innerHTML = "";
+    toonSplits(null);
     document.querySelectorAll("[data-por]").forEach((c) => c.setAttribute("aria-pressed", String(Number(c.dataset.por) === 100)));
     $("dlg").classList.add("on");
     setTimeout(() => $("mt").focus(), 50);
+  }
+
+  // stap 2 van een getypte maaltijd: losse onderdelen nakijken voordat er iets wordt opgeslagen
+  function toonSplits(lijst) {
+    mOnd = lijst;
+    const aan = Array.isArray(lijst);
+    $("msp").hidden = !aan;
+    $("mt").hidden = aan; $("msoort").hidden = aan; $("th").hidden = aan;
+    $("mok").textContent = aan ? "Opslaan" : "Verwerken";
+    if (!aan) { $("msp").innerHTML = ""; return; }
+    $("msp").innerHTML = `<div class="sub">Jij schreef: “${esc($("mt").value.trim())}”. Klopt dit? Pas aan wat niet goed is.</div>
+      <div class="splits">${lijst.map((o, i) => `<div class="sp-rij">
+        <input data-spn="${i}" value="${esc(o.naam)}" aria-label="Product">
+        <input data-spg="${i}" inputmode="decimal" value="${o.gram}" aria-label="Gram"><span class="sub">g</span>
+        <span class="tag ${o.geschat ? "w" : ""}">${o.geschat ? "geschat" : esc(o.hoeveelheid ? "jij: " + o.hoeveelheid : "jouw hoeveelheid")}</span>
+        <button class="x" data-spx="${i}" aria-label="Weghalen">×</button></div>`).join("")}</div>
+      <div class="acts" style="margin-top:8px"><button class="btn sec2 klein" id="spPlus">+ Regel</button><button class="btn sec2 klein" id="spTerug">Tekst aanpassen</button></div>`;
   }
 
   function openBon() {
@@ -446,10 +470,26 @@
       document.querySelectorAll("[data-por]").forEach((c) => c.setAttribute("aria-pressed", String(Number(c.dataset.por) === mPortie)));
       return;
     }
+    if (t.dataset.spx) { mOnd.splice(Number(t.dataset.spx), 1); toonSplits(mOnd); return; }
+    if (t.id === "spPlus") { mOnd.push({ naam: "", gram: 100, geschat: false, hoeveelheid: "" }); toonSplits(mOnd); return; }
+    if (t.id === "spTerug") { toonSplits(null); $("mt").focus(); return; }
     if (t.id === "mok") {
       const txt = $("mt").value.trim();
       if (!txt && !mFotos.length) { toast("Typ iets of voeg een foto toe"); return; }
+      if (txt && !mFotos.length && !mOnd) {
+        // eerst splitsen en laten zien
+        const fs = new FormData(); fs.append("tekst", txt);
+        try {
+          const r = await api("api/maaltijd/splits", { method: "POST", body: fs });
+          if (r.onderdelen && r.onderdelen.length) { toonSplits(r.onderdelen); if (r.vaste_maaltijd) toast(`Vaste maaltijd herkend: ${r.vaste_maaltijd}`); return; }
+        } catch (e) { toast(e.message); return; }
+      }
       const fd = new FormData();
+      if (mOnd) {
+        const ond = mOnd.filter((o) => (o.naam || "").trim() && Number(o.gram) > 0);
+        if (!ond.length) { toast("Geen onderdelen over"); return; }
+        fd.append("onderdelen", JSON.stringify(ond));
+      }
       fd.append("tekst", txt);
       fd.append("portie", String(mPortie));
       fd.append("soorten", JSON.stringify(mFotos.map((f) => f.soort)));
@@ -470,6 +510,12 @@
         toast("Verwijderd, telt niet meer mee");
         await laadAlles();
       } catch (e) { toast(e.message); }
+      return;
+    }
+    if (t.dataset.bb) {
+      const id = Number(t.dataset.bb);
+      state.bonBeeld.has(id) ? state.bonBeeld.delete(id) : state.bonBeeld.add(id);
+      renderLijst();
       return;
     }
     if (t.dataset.hv) {
@@ -607,6 +653,12 @@
   });
 
   document.addEventListener("input", (ev) => {
+    const el = ev.target;
+    if (mOnd && el.dataset && el.dataset.spn !== undefined) { mOnd[Number(el.dataset.spn)].naam = el.value; mOnd[Number(el.dataset.spn)].product_id = null; }
+    if (mOnd && el.dataset && el.dataset.spg !== undefined) {
+      const o = mOnd[Number(el.dataset.spg)];
+      o.gram = Number(String(el.value).replace(",", ".")) || 0; o.geschat = false; o.hoeveelheid = "";
+    }
     if (ev.target.id === "zoek") {
       state.q = ev.target.value;
       clearTimeout(state._qt);

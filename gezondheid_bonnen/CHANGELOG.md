@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1
+- "Bon bekijken": open bij een bon de originele foto of pdf (wordt 30 dagen bewaard), om de regels ernaast te controleren.
+- Bij een getypte maaltijd staat je eigen tekst bovenaan ("Jij schreef: …").
+- Getypte maaltijd wordt eerst gesplitst en getoond: per onderdeel de naam en het gewicht, met "jij: 2 eetlepels" als je zelf een hoeveelheid noemde en "geschat" als niet. Je kunt namen en grammen aanpassen, regels weghalen of toevoegen, en pas daarna wordt het opgeslagen. Geen taalmodel nodig, dus ook sneller.
+
 ## 0.5.0
 - Betere productherkenning op bonnen: eerst je eigen productenlijst, dan zoekt de NUC het echte product op Open Food Facts (Nederland, op naam en winkel). Bij een duidelijke match komen de officiële naam, de inhoud van de verpakking, de EAN en een link naar het product mee.
 - Pas als het daar niet staat: NEVO, en anders een schatting op categorie, nu gelabeld als "voorlopig (lokale AI)". Voorlopige producten gaan mee in de wekelijkse controleronde van Antigravity.

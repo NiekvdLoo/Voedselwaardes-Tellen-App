@@ -142,6 +142,122 @@ def _splits_maaltijdregels(regels: List[Any]) -> List[Dict[str, Any]]:
     return uit
 
 
+
+# ---- Getypte maaltijd eerst splitsen (zonder taalmodel, direct antwoord) ----------------------
+_WOORD_GETAL = {"een": 1, "één": 1, "1": 1, "twee": 2, "drie": 3, "vier": 4, "vijf": 5, "zes": 6,
+                "half": 0.5, "halve": 0.5, "anderhalf": 1.5, "paar": 2}
+# gram per eenheid; None = per stuk (gewicht uit het geheugen of de stuklijst)
+_EENHEID_GRAM = {
+    "g": 1, "gr": 1, "gram": 1, "kg": 1000, "ml": 1, "cl": 10, "l": 1000, "liter": 1000,
+    "eetlepel": 15, "eetlepels": 15, "el": 15, "theelepel": 5, "theelepels": 5, "tl": 5,
+    "lepel": 15, "lepels": 15, "schep": 15, "schepje": 10, "scheppen": 15,
+    "handje": 25, "handvol": 25, "snee": 35, "sneetje": 35, "sneetjes": 35, "plak": 20, "plakje": 15,
+    "plakken": 20, "plakjes": 15, "glas": 200, "glazen": 200, "beker": 250, "bekers": 250, "kop": 150,
+    "kopje": 150, "kom": 250, "kommetje": 200, "bord": 400, "bordje": 300, "blik": 400, "blikje": 330,
+    "blikjes": 330, "flesje": 330, "fles": 500, "bakje": 150, "schaaltje": 150, "portie": None,
+    "stuk": None, "stuks": None, "stukje": None, "stukjes": None, "reep": None, "repen": None,
+    "zak": None, "zakje": None,
+}
+_EXTRA_STUK = {"boterham": 35, "snee": 35, "cracker": 10, "beschuit": 10, "rijstwafel": 8, "pistolet": 60,
+               "croissant": 60, "kiwi": 75, "mandarijn": 70, "peer": 170, "sinaasappel": 180, "tomaat": 90,
+               "koek": 15, "biscuit": 8, "stroopwafel": 30, "mueslireep": 25, "eitje": 60, "eieren": 60}
+# gewone portie als je geen hoeveelheid noemt (blijft "geschat")
+_STANDAARD_PORTIE = {"kaas": 20, "pindakaas": 15, "jam": 15, "hagelslag": 15, "ham": 15, "boter": 5,
+                     "smeerkaas": 15, "hummus": 30, "mayonaise": 15, "ketchup": 15, "saus": 30, "satésaus": 40,
+                     "havermout": 40, "muesli": 45, "granola": 45, "cruesli": 45, "yoghurt": 150, "kwark": 150,
+                     "vla": 150, "melk": 200, "sap": 200, "koffie": 150, "thee": 200, "cola": 330, "bier": 300,
+                     "rijst": 200, "pasta": 250, "spaghetti": 400, "aardappel": 200, "friet": 150, "patat": 150,
+                     "pizza": 450, "noten": 25, "pinda": 25, "chips": 50, "rozijnen": 20, "brood": 35,
+                     "soep": 250, "salade": 150, "groente": 150, "boontjes": 150, "kip": 120, "vlees": 120,
+                     "gehakt": 100, "vis": 120, "zalm": 120, "ei": 60, "eieren": 120}
+_VULWOORDEN = re.compile(r"\s+(?:helemaal\s+)?(?:op|gegeten|gedronken|opgegeten)\s*$", re.I)
+_GETAL = r"(\d+(?:[.,]\d+)?|een|één|twee|drie|vier|vijf|zes|half|halve|anderhalf|paar)"
+_EENH = "|".join(sorted((re.escape(k) for k in _EENHEID_GRAM), key=len, reverse=True))
+_VOOR = re.compile(rf"^\s*{_GETAL}?\s*(?:({_EENH})\b\.?)?\s*", re.I)
+_ACHTER = re.compile(rf"\s+(\d+(?:[.,]\d+)?)\s*({_EENH})\.?\s*$", re.I)
+
+
+def _stukgewicht(naam: str) -> Optional[float]:
+    nl = naam.lower()
+    for tabel in (_EXTRA_STUK, STUK_GEWICHT):
+        for sleutel, gram in tabel.items():
+            if re.search(rf"\b{sleutel}", nl):
+                return float(gram)
+    return None
+
+
+def _standaard_portie(naam: str) -> Optional[float]:
+    nl = naam.lower()
+    for sleutel, gram in sorted(_STANDAARD_PORTIE.items(), key=lambda x: -len(x[0])):
+        if re.search(rf"\b{sleutel}", nl):
+            return float(gram)
+    return None
+
+
+def _lees_onderdeel(deel: str, tekst: str) -> Optional[Dict[str, Any]]:
+    """'2 eetlepels rozijnen' -> naam Rozijnen, 30 g, jouw hoeveelheid. Zonder hoeveelheid: geschat."""
+    d = _VULWOORDEN.sub("", deel.strip(" ."))
+    if _letters(d) < 2:
+        return None
+    getal: Optional[float] = None
+    eenheid = ""
+    m = _ACHTER.search(d)
+    if m:
+        getal, eenheid = _getal(m.group(1)), m.group(2).lower()
+        d = d[: m.start()]
+    else:
+        m = _VOOR.match(d)
+        if m and (m.group(1) or m.group(2)):
+            g_txt = (m.group(1) or "").lower()
+            getal = float(_WOORD_GETAL.get(g_txt, 0) or _getal(g_txt) or 0) or (1.0 if m.group(2) else None)
+            eenheid = (m.group(2) or "").lower()
+            d = d[m.end():]
+    naam = _kale_naam(d).strip(" .")
+    if _letters(naam) < 2:
+        return None
+    naam = naam[:1].upper() + naam[1:]
+    hoeveelheid = ""
+    if getal:
+        hoeveelheid = f"{getal:g} {eenheid}".strip() if eenheid else f"{getal:g} stuk".replace(".", ",")
+    gevonden = geheugen.vind_voor_maaltijd(naam, naam.lower(), tekst)
+    p = gevonden[0] if gevonden else None
+    per_stuk = float((p or {}).get("portie_g") or 0) or _stukgewicht(naam)
+    if getal is not None:
+        g_per = _EENHEID_GRAM.get(eenheid) if eenheid else None
+        if eenheid in ("eetlepel", "eetlepels", "el", "lepel", "lepels") and re.search(r"havermout|muesli|granola|cruesli", naam, re.I):
+            g_per = 10
+        if g_per is not None:
+            return {"naam": naam, "gram": round(getal * g_per), "geschat": False, "hoeveelheid": hoeveelheid,
+                    "product_id": p["id"] if p else None}
+        if per_stuk:
+            return {"naam": naam, "gram": round(getal * per_stuk), "geschat": False, "hoeveelheid": hoeveelheid,
+                    "product_id": p["id"] if p else None}
+        return {"naam": naam, "gram": round(getal * 100), "geschat": True, "hoeveelheid": hoeveelheid,
+                "product_id": p["id"] if p else None}
+    portie = float((p or {}).get("portie_g") or 0) or _standaard_portie(naam) or _stukgewicht(naam) or 100
+    return {"naam": naam, "gram": round(portie), "geschat": True, "hoeveelheid": "",
+            "product_id": p["id"] if p else None}
+
+
+def splits_maaltijdtekst(tekst: str) -> Dict[str, Any]:
+    """Voorbeeld voor de gebruiker: losse onderdelen met gram, nog niets opgeslagen."""
+    tekst = (tekst or "").strip()
+    if not tekst:
+        return {"onderdelen": [], "vaste_maaltijd": ""}
+    sj = geheugen.sjabloon_voor_tekst(tekst)
+    if sj:
+        uit = []
+        for o in sj["onderdelen"]:
+            p = geheugen.product(o["product_id"])
+            if p:
+                uit.append({"naam": p["naam"], "gram": round(float(o["gram"])), "geschat": False,
+                            "hoeveelheid": "vaste maaltijd", "product_id": p["id"]})
+        if uit:
+            return {"onderdelen": uit, "vaste_maaltijd": sj["naam"]}
+    delen = [x for x in _MAALTIJD_SPLITS.split(tekst) if x and x.strip()]
+    uit = [o for o in (_lees_onderdeel(x, tekst) for x in delen) if o]
+    return {"onderdelen": uit, "vaste_maaltijd": ""}
+
 NONFOOD = re.compile(
     r"\b(axe|deo|deodorant|shampoo|douche|tandpasta|wasmiddel|afwas|toiletpapier|wc-reiniger|"
     r"trekbandzak|vuilniszak|tas|tasje|statiegeld|emballage|pet\b|fles(je)? klein|"
@@ -1143,6 +1259,40 @@ def _verwerk_maaltijd(bon_id: int) -> None:
         opgeslagen.append(_maaltijd_rij(bon_id, naam, gram, cat, _macro_van(p), bron, status, reden, portie, ean,
                                         eerste_foto, p["id"], herkomst))
         gegeten.append({"product_id": p["id"], "gram": gram})
+
+    # 0. Door jou nagekeken onderdelen (getypte maaltijd, eerst gesplitst): direct opslaan, geen taalmodel
+    for o in (extra.get("onderdelen") or []):
+        naam = str(o.get("naam") or "").strip()
+        gram = float(_getal(o.get("gram")) or 0)
+        if _letters(naam) < 2 or gram <= 0:
+            continue
+        geschat = bool(o.get("geschat"))
+        p = geheugen.product(int(o["product_id"])) if o.get("product_id") else None
+        if p and geheugen.gelijkenis(p["naam"], naam) < 0.6:
+            p = None  # naam aangepast: opnieuw zoeken
+        herkomst = "geheugen"
+        if not p:
+            gevonden = geheugen.vind_voor_maaltijd(naam, naam.lower(), tekst)
+            p = gevonden[0] if gevonden else None
+        if not p:
+            cat = _schat_categorie(naam)
+            voed = zoek_voeding(naam, "Uit eten / snack", cat, generiek=naam.lower())
+            soort = "gerecht" if cat in ("Maaltijd", "Snack") else "product"
+            p = geheugen.maak_basis(naam, cat, voed["macro"], "ai_nuc", soort=soort)
+            if p.get("bron") != "nevo" and voed["voedingsbron"] == "NEVO":
+                p = {**p, **voed["macro"], "bron": "nevo"}
+            herkomst = "nieuw"
+        zeker = geheugen.BRON_RANG.get(p.get("bron") or "", 0) >= geheugen.BRON_RANG["nevo"]
+        if not zeker:
+            status, reden = "gok", "voorlopig: schatting lokale AI, nog niet bevestigd"
+        elif geschat:
+            status, reden = "gok", "portie geschat"
+        else:
+            status, reden = "ok", ""
+        voeg_toe(p, p["naam"] if herkomst == "geheugen" else naam, gram,
+                 geheugen.BRON_LABEL.get(p.get("bron") or "", "geheugen"), status, reden, p.get("ean") or "", herkomst)
+    if extra.get("onderdelen"):
+        mem_stats["onderdelen"] = extra["onderdelen"]
 
     # 1. Barcode en etiket (gaan vóór schatting)
     for f in fotos:

@@ -121,7 +121,8 @@
     <h2 id="dt">Wat heb je gegeten?</h2>
     <div class="sub">Een paar woorden en een foto is genoeg. De AI vult de rest in, jij kijkt het alleen na.</div>
     <textarea id="mt" placeholder="Bijv. pizza margherita helemaal op, en een blikje cola"></textarea>
-    <div class="soort">
+    <div id="msp" hidden></div>
+    <div class="soort" id="msoort">
       <label for="p1"><span>🍽️</span>Eten</label><input id="p1" data-s="Eten" type="file" accept="image/*" capture="environment" multiple hidden>
       <label for="p2"><span>📋</span>Menu</label><input id="p2" data-s="Menu" type="file" accept="image/*" capture="environment" multiple hidden>
       <label for="p3"><span>▥</span>Barcode</label><input id="p3" data-s="Barcode" type="file" accept="image/*" capture="environment" multiple hidden>

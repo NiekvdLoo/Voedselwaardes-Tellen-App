@@ -314,3 +314,17 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .zoek:focus-v
   .cmp { grid-template-columns: minmax(0, 1fr); }
 }
 .wat { font-size: 12px; color: var(--mut); margin: 1px 0 0 15px; font-weight: 400; }
+
+/* 0.5.1: bon bekijken, jouw tekst, maaltijd eerst splitsen */
+.bon-top { padding: 10px 20px 0; display: flex; gap: 8px; }
+.bon-beeld { padding: 10px 20px; max-height: 70vh; overflow: auto; }
+.bon-beeld img { display: block; max-width: 100%; margin: 0 auto; border-radius: 10px; }
+.jouw-tekst { padding: 10px 20px 0; font-size: 14px; color: var(--mut); font-style: italic; }
+.splits { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.sp-rij { display: grid; grid-template-columns: minmax(0, 1fr) 64px 12px 116px 40px; gap: 8px; align-items: center; }
+.sp-rij .tag { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; justify-self: start; max-width: 100%; }
+.sp-rij input { padding: 8px 10px; border: 0; border-radius: 10px; background: var(--vlak); color: var(--ink); font-size: 15px; min-height: 40px; }
+.sp-rij input[data-spn] { min-width: 0; width: 100%; }
+.sp-rij input[data-spg] { width: 100%; text-align: right; }
+.sp-rij .x { display: block; width: 40px; height: 40px; }
+@media (max-width: 420px) { .sp-rij { grid-template-columns: minmax(0, 1fr) 58px 12px 40px; } .sp-rij .tag { grid-column: 1 / -1; grid-row: 2; margin-top: -4px; } }
