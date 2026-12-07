@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.16
+- Maaltijden en snacks (getypt of met foto) gaan mee in de wekelijkse controle: `te_controleren.json` heeft een lijst `maaltijden` met de tekst, de foto's en de geschatte onderdelen van elke oranje (of niet herkende) maaltijd.
+- Brievenbus `maaltijdfoto`: kopie van de foto's van een maaltijd in `bonfotos/`.
+- Brievenbus `maaltijd_aanpassen`: Antigravity vervangt de onderdelen door de juiste producten met gram (bestaand product of nieuw product met voedingswaarden). Zeker = groen, anders oranje met "Antigravity twijfelt: ...". Maaltijden die je zelf aanpaste blijven onaangeroerd. De oude schatting blijft bewaard, en dezelfde omschrijving krijgt voortaan deze onderdelen.
+- In de app staat bij zo'n regel "nagekeken door Antigravity" met wat hij aanhield (bijv. "2 x 60 g").
+
 ## 0.5.15
 - Slimmere terugval voor onbekende producten op een bon. Volgorde: eigen productenlijst -> echt product (Open Food Facts) -> **productgroep** (gemiddelde van gecontroleerde producten met hetzelfde basisproduct of dezelfde productgroep) -> NEVO -> **gelijkwaardig NEVO-product** (de lokale AI kiest uit een lijstje van 12) -> categoriegemiddelde als laatste redmiddel.
 - Zulke regels blijven oranje met de reden erbij ("gelijkwaardig: productgroep Instant noedels" of "gelijkwaardig product: ... (NEVO)") en komen bij de twijfelregels van de wekelijkse controle.

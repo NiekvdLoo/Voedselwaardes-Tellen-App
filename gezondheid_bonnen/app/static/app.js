@@ -301,14 +301,16 @@
       ["vezel", "Vezels (g)"], ["zout", "Zout (g)"]
     ];
     const HERK = { geheugen: "uit je productgeheugen", geheugen_fuzzy: "bijna gelijke bonnaam", nieuw: "nieuw, door de AI ingeschat",
-      sjabloon: "vaste maaltijd", barcode: "barcode", etiket: "etiketfoto", hand: "door jou ingevuld", ai: "door de AI ingeschat" };
+      sjabloon: "vaste maaltijd", barcode: "barcode", etiket: "etiketfoto", hand: "door jou ingevuld", ai: "door de AI ingeschat",
+      antigravity: "nagekeken door Antigravity" };
     $("ed").innerHTML = `
       <div class="sub">${esc(bon.winkel)} · ${esc(bon.datum)} · bron: ${esc(r.voedingsbron)}${r.herkomst ? " · " + esc(HERK[r.herkomst] || r.herkomst) : ""}</div>
       <h2>${esc(r.naam)}</h2>
       ${r.bonnaam && r.bonnaam !== r.naam ? `<div class="sub">Op de bon: <code>${esc(r.bonnaam)}</code></div>` : ""}
       ${r.herkomst === "geheugen_fuzzy" && r.status === "gok" ? `<div class="vraag">${esc(r.reden)}
           <div class="acts"><button class="btn klein" id="fzJa">Ja, klopt</button><button class="btn sec2 klein" id="fzNee">Nee, ander product</button></div></div>`
-        : (r.status === "gok" && r.reden ? `<div class="reden">Gok: ${esc(r.reden)}</div>` : "")}
+        : (r.status === "gok" && r.reden ? `<div class="reden">Gok: ${esc(r.reden)}</div>`
+          : (r.herkomst === "antigravity" && r.reden ? `<div class="sub">Antigravity: ${esc(r.reden)}</div>` : ""))}
       ${r.product_id ? `<div style="margin-top:6px"><button class="link" id="naarProduct" data-pid="${r.product_id}">Product bekijken in je productgeheugen</button></div>` : ""}
       <div class="foto">
         <div class="ph" id="ph">${r.foto_pad ? `<img alt="" src="api/regel/${r.id}/foto?t=${Date.now()}">` : "+"}</div>

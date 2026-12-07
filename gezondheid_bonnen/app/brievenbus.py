@@ -18,7 +18,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Dict, List
 
 from . import geheugen
-from .db import UPLOADS_DIR, get_conn, get_instelling, set_instelling
+from .db import FOTOS_DIR, UPLOADS_DIR, get_conn, get_instelling, set_instelling
 
 log = logging.getLogger("brievenbus")
 
@@ -49,7 +49,12 @@ UITLEG = (
     'bij een product dat nog niet bestaat: "nieuw_product": {"naam", "merk", "categorie", "gewicht_g" (per stuk), '
     '"kcal", "eiwit", "kh", "suiker", "vet", "verzadigd", "vezel", "zout" (per 100 g), "bron_url"} in plaats van product_id; '
     "de bonnaam gaat dan voortaan naar dat product. "
-    'Alle regels van een bon bekijken: {"bon_regels": {"bon_id": ..}}.'
+    'Alle regels van een bon bekijken: {"bon_regels": {"bon_id": ..}}. '
+    "maaltijden = geschatte maaltijden/snacks (tekst van Niek, foto's, onderdelen). Foto's bekijken: "
+    '{"maaltijdfoto": {"bon_id": ..}} (kopie in bonfotos/). Onderdelen vervangen: {"maaltijd_aanpassen": [{"bon_id": .., '
+    '"tekst_bevat": "..", "onderdelen": [{"naam": "Pistolet", "gram": 120, "product_id": ..}], "zeker": true, '
+    '"toelichting": "2 x 60 g"}]} (per onderdeel product_id of "nieuw_product": {naam, categorie, subcategorie, 8 waarden '
+    'per 100 g, bron_url}); zeker=true wordt groen, false blijft oranje.'
 )
 
 
@@ -113,6 +118,7 @@ def maak_lijst() -> Dict[str, Any]:
         "aantal": len(lijst),
         "producten": lijst,
         "twijfelregels": twijfel_overzicht(),
+        "maaltijden": maaltijden_lijst(),
         "productgroep_leeg": [x for x in geheugen.zonder_productgroep() if x["id"] not in {p["id"] for p in lijst}][:40],
         "wacht_op_niek": [{"id": pid, **v, "naam": (geheugen.product(pid) or {}).get("naam", "")} for pid, v in vragen.items()],
     }
@@ -411,6 +417,183 @@ def regels_aanpassen(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return uit
 
 
+MAALTIJD_DAGEN = 14
+
+
+def _maaltijd_extra(b: Any) -> Dict[str, Any]:
+    try:
+        return json.loads(b["extra_json"] or "{}")
+    except Exception:
+        return {}
+
+
+def _maaltijd_fotos(extra: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Bewaarde foto's van een maaltijd (alleen bestanden in de fotomap van de app)."""
+    uit = []
+    for f in extra.get("fotos") or []:
+        pad = str(f.get("pad") or "")
+        if pad and os.path.isfile(pad) and os.path.dirname(os.path.abspath(pad)) == os.path.abspath(FOTOS_DIR):
+            uit.append({"soort": f.get("soort") or "Eten", "pad": pad})
+    return uit
+
+
+def maaltijden_lijst() -> List[Dict[str, Any]]:
+    """Maaltijden en snacks met een oranje schatting (of niets herkend, laatste 14 dagen) die Antigravity
+    nog niet heeft nagekeken. Maaltijden waar Niek zelf iets in aanpaste, blijven van Antigravity af."""
+    grens = (date.today() - timedelta(days=MAALTIJD_DAGEN)).isoformat()
+    with get_conn() as conn:
+        bonnen = conn.execute(
+            "SELECT * FROM bonnen WHERE soort = 'maaltijd' AND status IN ('klaar', 'fout') ORDER BY datum, id").fetchall()
+        uit = []
+        for b in bonnen:
+            extra = _maaltijd_extra(b)
+            if extra.get("antigravity"):
+                continue
+            regels = [dict(r) for r in conn.execute(
+                "SELECT r.id AS regel_id, r.naam, r.gewicht_g, r.kcal AS kcal_per_100g, r.status, r.reden, r.product_id, "
+                "r.eigen_waarden, p.naam AS product FROM regels r LEFT JOIN producten p ON p.id = r.product_id "
+                "WHERE r.bon_id = ? ORDER BY r.id", (b["id"],))]
+            if any(r["eigen_waarden"] or r["status"] == "hand" for r in regels):
+                continue
+            oranje = any(r["status"] == "gok" for r in regels)
+            if b["status"] == "klaar" and not oranje:
+                continue
+            if (b["datum"] or "") < grens and not oranje:
+                continue  # oude "niets herkend" zonder regels: laten rusten
+            for r in regels:
+                r.pop("eigen_waarden", None)
+                r["kcal_totaal"] = round(float(r["kcal_per_100g"] or 0) * float(r["gewicht_g"] or 0) / 100.0)
+            uit.append({"bon_id": b["id"], "datum": b["datum"], "tekst": str(extra.get("tekst") or ""),
+                        "portie_pct": extra.get("portie", 100), "fotos": [f["soort"] for f in _maaltijd_fotos(extra)],
+                        "melding": b["fout"] or "", "regels": regels,
+                        "kcal_totaal": sum(r["kcal_totaal"] for r in regels)})
+    return uit
+
+
+def maaltijdfoto(opdracht: Dict[str, Any]) -> Dict[str, Any]:
+    bon_id = int(opdracht.get("bon_id") or 0)
+    with get_conn() as conn:
+        b = conn.execute("SELECT * FROM bonnen WHERE id = ? AND soort = 'maaltijd'", (bon_id,)).fetchone()
+    if not b:
+        return {"bon_id": bon_id, "fout": "geen maaltijd met dit bon_id"}
+    fotos = _maaltijd_fotos(_maaltijd_extra(b))
+    if not fotos:
+        return {"bon_id": bon_id, "fout": "geen foto (meer) bewaard"}
+    os.makedirs(os.path.join(MAP, "bonfotos"), exist_ok=True)
+    paden = []
+    for i, f in enumerate(fotos, 1):
+        doel = os.path.join(MAP, "bonfotos", f"maaltijd_{bon_id}_{i}{os.path.splitext(f['pad'])[1].lower()}")
+        shutil.copyfile(f["pad"], doel)
+        paden.append({"bestand": os.path.relpath(doel, MAP), "soort": f["soort"]})
+    return {"bon_id": bon_id, "fotos": paden}
+
+
+def _getal_of_none(v: Any) -> Any:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def maaltijd_aanpassen(items: List[Any]) -> List[Dict[str, Any]]:
+    """Antigravity vervangt de onderdelen van een geschatte maaltijd door de juiste producten met gram.
+
+    Per maaltijd: {"bon_id", "tekst_bevat", "onderdelen": [{"naam", "gram", "product_id" | "nieuw_product": {..}}],
+    "zeker": true/false, "toelichting": ".."}. Zeker -> groen, anders oranje met de toelichting.
+    """
+    uit: List[Dict[str, Any]] = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        bon_id = int(it.get("bon_id") or 0)
+        with get_conn() as conn:
+            b = conn.execute("SELECT * FROM bonnen WHERE id = ? AND soort = 'maaltijd'", (bon_id,)).fetchone()
+            oude = [dict(r) for r in conn.execute("SELECT * FROM regels WHERE bon_id = ?", (bon_id,))] if b else []
+        if not b:
+            uit.append({"bon_id": bon_id, "fout": "geen maaltijd met dit bon_id"})
+            continue
+        extra = _maaltijd_extra(b)
+        tekst = str(extra.get("tekst") or "")
+        controle = str(it.get("tekst_bevat") or "").strip().lower()
+        if tekst and (not controle or controle not in tekst.lower()):
+            uit.append({"bon_id": bon_id, "fout": "tekst_bevat ontbreekt of komt niet voor in de tekst van de maaltijd"})
+            continue
+        if any(r.get("eigen_waarden") or r["status"] == "hand" for r in oude):
+            uit.append({"bon_id": bon_id, "fout": "Niek heeft deze maaltijd zelf aangepast; niet veranderd"})
+            continue
+        onderdelen = [o for o in (it.get("onderdelen") or []) if isinstance(o, dict)]
+        if not onderdelen:
+            uit.append({"bon_id": bon_id, "fout": "geen onderdelen"})
+            continue
+        zeker = bool(it.get("zeker", True))
+        toelichting = " ".join(str(it.get("toelichting") or "").split())[:200]
+        nieuw: List[Dict[str, Any]] = []
+        fout = ""
+        for o in onderdelen:
+            naam = " ".join(str(o.get("naam") or "").split())
+            gram = _getal_of_none(o.get("gram"))
+            if not naam or gram is None or not 0 < gram <= 3000:
+                fout = f"onderdeel '{naam}': naam en gram (1-3000) zijn verplicht"
+                break
+            p = None
+            if o.get("product_id"):
+                p = geheugen.product(int(o["product_id"]))
+                if not p:
+                    fout = f"product {o['product_id']} bestaat niet"
+                    break
+            elif isinstance(o.get("nieuw_product"), dict):
+                np_ = o["nieuw_product"]
+                macro = {k: _getal_of_none(np_.get(k)) for k in geheugen.MACRO_KEYS}
+                if any(v is None or v < 0 for v in macro.values()) or macro["kcal"] > 900:
+                    fout = f"nieuw_product '{naam}': alle 8 voedingswaarden per 100 g zijn verplicht"
+                    break
+                cat = str(np_.get("categorie") or "Maaltijd")
+                pnaam = " ".join(str(np_.get("naam") or naam).split())
+                p = geheugen.maak_basis(pnaam, cat, macro, "antigravity",
+                                        soort="gerecht" if cat in ("Maaltijd", "Snack") else "product", ai_door="antigravity")
+                velden: Dict[str, Any] = dict(macro)
+                if np_.get("subcategorie"):
+                    velden["subcategorie"] = str(np_["subcategorie"])
+                geheugen.werk_bij(p["id"], velden, "antigravity", str(np_.get("bron_url") or ""))
+                p = geheugen.product(p["id"]) or p
+            else:
+                fout = f"onderdeel '{naam}': product_id of nieuw_product is verplicht"
+                break
+            nieuw.append({"p": p, "naam": naam, "gram": round(float(gram), 1)})
+        if fout:
+            uit.append({"bon_id": bon_id, "fout": fout})
+            continue
+        portie = float(extra.get("portie") or 100.0)
+        foto = next((r["foto_pad"] for r in oude if r.get("foto_pad")), "")
+        status = "ok" if zeker else "gok"
+        reden = toelichting if zeker else f"Antigravity twijfelt: {toelichting or 'portie onzeker'}"
+        with get_conn() as conn:
+            conn.execute("DELETE FROM regels WHERE bon_id = ?", (bon_id,))
+            for n in nieuw:
+                p = n["p"]
+                conn.execute(
+                    f"""INSERT INTO regels (bon_id, naam, aantal, gewicht_g, prijs, categorie,
+                           {', '.join(geheugen.MACRO_KEYS)}, voedingsbron, status, reden, deel_pct, dagen,
+                           hand_toegevoegd, ean, foto_pad, product_id, herkomst)
+                        VALUES (?, ?, 1, ?, 0, ?, {', '.join('?' for _ in geheugen.MACRO_KEYS)}, ?, ?, ?, ?, 1, 1, ?, ?, ?, 'antigravity')""",
+                    (bon_id, n["naam"], n["gram"], p.get("categorie") or "Maaltijd",
+                     *[float(p.get(k) or 0) for k in geheugen.MACRO_KEYS],
+                     geheugen.BRON_LABEL.get(p.get("bron") or "", "antigravity"), status, reden, portie,
+                     p.get("ean") or "", foto, p["id"]),
+                )
+            extra["antigravity"] = {"datum": date.today().isoformat(), "zeker": zeker, "toelichting": toelichting,
+                                    "oude_regels": [{"naam": r["naam"], "gewicht_g": r["gewicht_g"], "kcal": r["kcal"]} for r in oude]}
+            conn.execute("UPDATE bonnen SET status = 'klaar', fout = '', nakijken = 0, extra_json = ? WHERE id = ?",
+                         (json.dumps(extra), bon_id))
+        if tekst:
+            # volgende keer dezelfde omschrijving: deze onderdelen (na 2x wordt het een vaste maaltijd)
+            geheugen.registreer_combinatie(tekst, [{"product_id": n["p"]["id"], "gram": n["gram"]} for n in nieuw])
+        kcal = round(sum(float(n["p"].get("kcal") or 0) * n["gram"] / 100.0 for n in nieuw))
+        uit.append({"bon_id": bon_id, "status": status, "kcal_totaal": kcal,
+                    "onderdelen": [{"naam": n["naam"], "gram": n["gram"], "product_id": n["p"]["id"]} for n in nieuw]})
+    return uit
+
+
 def _verwerk_antwoord(data: Dict[str, Any]) -> Dict[str, Any]:
     speciaal: Dict[str, Any] = {}
     if isinstance(data.get("bon_regels"), dict):
@@ -426,6 +609,10 @@ def _verwerk_antwoord(data: Dict[str, Any]) -> Dict[str, Any]:
         speciaal["geen_voeding"] = geen_voeding(data["geen_voeding"])
     if isinstance(data.get("bonregel_toevoegen"), dict):
         speciaal["bonregel_toevoegen"] = bonregel_toevoegen(data["bonregel_toevoegen"])
+    if isinstance(data.get("maaltijdfoto"), dict):
+        speciaal["maaltijdfoto"] = maaltijdfoto(data["maaltijdfoto"])
+    if isinstance(data.get("maaltijd_aanpassen"), list):
+        speciaal["maaltijd_aanpassen"] = maaltijd_aanpassen(data["maaltijd_aanpassen"])
     if speciaal and "producten" not in data and "blauwe_regels_0511" not in data:
         return speciaal
     if isinstance(data.get("blauwe_regels_0511"), dict):
