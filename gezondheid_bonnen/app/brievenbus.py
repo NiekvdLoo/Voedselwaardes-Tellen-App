@@ -54,7 +54,8 @@ UITLEG = (
     '{"maaltijdfoto": {"bon_id": ..}} (kopie in bonfotos/). Onderdelen vervangen: {"maaltijd_aanpassen": [{"bon_id": .., '
     '"tekst_bevat": "..", "onderdelen": [{"naam": "Pistolet", "gram": 120, "product_id": ..}], "zeker": true, '
     '"toelichting": "2 x 60 g"}]} (per onderdeel product_id of "nieuw_product": {naam, categorie, subcategorie, 8 waarden '
-    'per 100 g, bron_url}); zeker=true wordt groen, false blijft oranje.'
+    'per 100 g, bron_url}); zeker=true wordt groen, false blijft oranje. Regels met door_niek=true blijven altijd staan; '
+    'met "vervang_regel_ids" vervang je alleen die regels.'
 )
 
 
@@ -439,7 +440,7 @@ def _maaltijd_fotos(extra: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 def maaltijden_lijst() -> List[Dict[str, Any]]:
     """Maaltijden en snacks met een oranje schatting (of niets herkend, laatste 14 dagen) die Antigravity
-    nog niet heeft nagekeken. Maaltijden waar Niek zelf iets in aanpaste, blijven van Antigravity af."""
+    nog niet heeft nagekeken. Regels die Niek zelf invulde (door_niek) blijven altijd staan."""
     grens = (date.today() - timedelta(days=MAALTIJD_DAGEN)).isoformat()
     with get_conn() as conn:
         bonnen = conn.execute(
@@ -453,9 +454,9 @@ def maaltijden_lijst() -> List[Dict[str, Any]]:
                 "SELECT r.id AS regel_id, r.naam, r.gewicht_g, r.kcal AS kcal_per_100g, r.status, r.reden, r.product_id, "
                 "r.eigen_waarden, p.naam AS product FROM regels r LEFT JOIN producten p ON p.id = r.product_id "
                 "WHERE r.bon_id = ? ORDER BY r.id", (b["id"],))]
-            if any(r["eigen_waarden"] or r["status"] == "hand" for r in regels):
-                continue
-            oranje = any(r["status"] == "gok" for r in regels)
+            for r in regels:
+                r["door_niek"] = bool(r["eigen_waarden"] or r["status"] == "hand")
+            oranje = any(r["status"] == "gok" and not r["door_niek"] for r in regels)
             if b["status"] == "klaar" and not oranje:
                 continue
             if (b["datum"] or "") < grens and not oranje:
@@ -498,8 +499,9 @@ def _getal_of_none(v: Any) -> Any:
 def maaltijd_aanpassen(items: List[Any]) -> List[Dict[str, Any]]:
     """Antigravity vervangt de onderdelen van een geschatte maaltijd door de juiste producten met gram.
 
-    Per maaltijd: {"bon_id", "tekst_bevat", "onderdelen": [{"naam", "gram", "product_id" | "nieuw_product": {..}}],
-    "zeker": true/false, "toelichting": ".."}. Zeker -> groen, anders oranje met de toelichting.
+    Per maaltijd: {"bon_id", "tekst_bevat", "vervang_regel_ids": [..] (optioneel), "onderdelen": [{"naam", "gram",
+    "product_id" | "nieuw_product": {..}}], "zeker": true/false, "toelichting": ".."}. Zeker -> groen, anders oranje.
+    Zonder vervang_regel_ids worden alle regels vervangen behalve die Niek zelf invulde; die blijven altijd staan.
     """
     uit: List[Dict[str, Any]] = []
     for it in items:
@@ -518,9 +520,19 @@ def maaltijd_aanpassen(items: List[Any]) -> List[Dict[str, Any]]:
         if tekst and (not controle or controle not in tekst.lower()):
             uit.append({"bon_id": bon_id, "fout": "tekst_bevat ontbreekt of komt niet voor in de tekst van de maaltijd"})
             continue
-        if any(r.get("eigen_waarden") or r["status"] == "hand" for r in oude):
-            uit.append({"bon_id": bon_id, "fout": "Niek heeft deze maaltijd zelf aangepast; niet veranderd"})
-            continue
+        van_niek = [r for r in oude if r.get("eigen_waarden") or r["status"] == "hand"]
+        ids = it.get("vervang_regel_ids")
+        if isinstance(ids, list) and ids:
+            ids = {int(x) for x in ids}
+            if not ids <= {r["id"] for r in oude}:
+                uit.append({"bon_id": bon_id, "fout": "vervang_regel_ids hoort niet (allemaal) bij deze maaltijd"})
+                continue
+            if ids & {r["id"] for r in van_niek}:
+                uit.append({"bon_id": bon_id, "fout": "regels die Niek zelf invulde worden niet vervangen"})
+                continue
+            weg = [r for r in oude if r["id"] in ids]
+        else:
+            weg = [r for r in oude if r not in van_niek]
         onderdelen = [o for o in (it.get("onderdelen") or []) if isinstance(o, dict)]
         if not onderdelen:
             uit.append({"bon_id": bon_id, "fout": "geen onderdelen"})
@@ -565,10 +577,11 @@ def maaltijd_aanpassen(items: List[Any]) -> List[Dict[str, Any]]:
             continue
         portie = float(extra.get("portie") or 100.0)
         foto = next((r["foto_pad"] for r in oude if r.get("foto_pad")), "")
+        blijft = [r for r in oude if r not in weg]
         status = "ok" if zeker else "gok"
         reden = toelichting if zeker else f"Antigravity twijfelt: {toelichting or 'portie onzeker'}"
         with get_conn() as conn:
-            conn.execute("DELETE FROM regels WHERE bon_id = ?", (bon_id,))
+            conn.executemany("DELETE FROM regels WHERE id = ?", [(r["id"],) for r in weg])
             for n in nieuw:
                 p = n["p"]
                 conn.execute(
@@ -582,14 +595,15 @@ def maaltijd_aanpassen(items: List[Any]) -> List[Dict[str, Any]]:
                      p.get("ean") or "", foto, p["id"]),
                 )
             extra["antigravity"] = {"datum": date.today().isoformat(), "zeker": zeker, "toelichting": toelichting,
-                                    "oude_regels": [{"naam": r["naam"], "gewicht_g": r["gewicht_g"], "kcal": r["kcal"]} for r in oude]}
+                                    "oude_regels": [{"naam": r["naam"], "gewicht_g": r["gewicht_g"], "kcal": r["kcal"]} for r in weg]}
             conn.execute("UPDATE bonnen SET status = 'klaar', fout = '', nakijken = 0, extra_json = ? WHERE id = ?",
                          (json.dumps(extra), bon_id))
-        if tekst:
+        if tekst and not blijft:
             # volgende keer dezelfde omschrijving: deze onderdelen (na 2x wordt het een vaste maaltijd)
             geheugen.registreer_combinatie(tekst, [{"product_id": n["p"]["id"], "gram": n["gram"]} for n in nieuw])
         kcal = round(sum(float(n["p"].get("kcal") or 0) * n["gram"] / 100.0 for n in nieuw))
-        uit.append({"bon_id": bon_id, "status": status, "kcal_totaal": kcal,
+        uit.append({"bon_id": bon_id, "status": status, "kcal_vervangen": kcal, "vervangen_regels": [r["id"] for r in weg],
+                    "blijven_staan": [r["id"] for r in blijft],
                     "onderdelen": [{"naam": n["naam"], "gram": n["gram"], "product_id": n["p"]["id"]} for n in nieuw]})
     return uit
 

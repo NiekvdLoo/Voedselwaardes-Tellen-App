@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.5.17
+- Maaltijdcontrole werkt per regel: een maaltijd waarin je zelf een regel invulde, komt nu ook op de lijst. Jouw regels (`door_niek`) blijven altijd staan; Antigravity vervangt alleen de geschatte regels (of de regels in `vervang_regel_ids`).
+
 ## 0.5.16
 - Maaltijden en snacks (getypt of met foto) gaan mee in de wekelijkse controle: `te_controleren.json` heeft een lijst `maaltijden` met de tekst, de foto's en de geschatte onderdelen van elke oranje (of niet herkende) maaltijd.
 - Brievenbus `maaltijdfoto`: kopie van de foto's van een maaltijd in `bonfotos/`.
