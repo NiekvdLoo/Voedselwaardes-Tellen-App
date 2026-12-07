@@ -25,7 +25,7 @@ log = logging.getLogger("brievenbus")
 MAP = os.environ.get("BONNEN_BRIEVENBUS", "/share/gezondheid/controle")
 INTERVAL_SEC = int(os.environ.get("BONNEN_BRIEVENBUS_SEC", "60"))
 VRAAG_DAGEN = 30  # een vraag aan Niek houdt een product zo lang van de lijst
-TWIJFEL_REDENEN = ("Open Food Facts: lijkt op", "prijs wijkt af", "voorlopig")
+TWIJFEL_REDENEN = ("Open Food Facts: lijkt op", "prijs wijkt af", "voorlopig", "gelijkwaardig")
 _GESTART = False
 
 UITLEG = (
@@ -36,6 +36,12 @@ UITLEG = (
     "vet, verzadigd, vezel, zout per 100 g), 'vraag' (met \"vraag\": \"..\" voor Niek; het product gaat 30 dagen van "
     "de lijst), 'bonfoto' (met \"bon_id\": ..; de app zet de foto binnen een minuut in bonfotos/). "
     "Binnen een minuut staat het resultaat in verwerkt/ en is het product van deze lijst af. "
+    "subcategorie = de productgroep (bijv. Wortels, Hartige taart, Instant noedels, Eiwitpoeder): controleer of die "
+    "klopt en vul hem in als hij leeg is, want nieuwe onbekende producten krijgen voorlopig de waarden van "
+    "gecontroleerde producten uit dezelfde productgroep. Is het exacte product nergens te vinden, gebruik dan het "
+    "meest gelijkwaardige product met een voedingstabel en zet in bron_url welk product dat is. "
+    "productgroep_leeg = gecontroleerde producten zonder productgroep: stuur per product alleen "
+    '{"id": .., "actie": "bijwerken", "velden": {"subcategorie": ".."}} (waarden niet opnieuw opzoeken). '
     "Controleer ook gewicht_g (gewicht per stuk of verpakking): bonregels die aantal x dat gewicht hebben, krijgen het "
     "nieuwe gewicht vanzelf. Klopt een losse bonregel niet (verkeerd gewicht, aantal of verkeerd product gekoppeld): "
     '{"regels_aanpassen": [{"regel_id": .., "naam_bevat": "..", "gewicht_g": .., "aantal": .., "product_id": ..}]} '
@@ -89,7 +95,8 @@ def maak_lijst() -> Dict[str, Any]:
         p = geheugen.product(pid)
         if p:
             producten[pid] = {"id": p["id"], "niveau": p["niveau"], "naam": p["naam"], "merk": p["merk"],
-                              "winkel": p["winkel"], "categorie": p["categorie"], "gewicht_g": p["gewicht_g"],
+                              "winkel": p["winkel"], "categorie": p["categorie"],
+                              "subcategorie": geheugen.productgroep_van(p), "gewicht_g": p["gewicht_g"],
                               "ean": p["ean"], "waarden_per_100g": {k: p[k] for k in geheugen.MACRO_KEYS},
                               "bron": p["bron"], "eigen_waarden": bool(p.get("eigen_waarden")), "bonnamen": []}
     lijst = []
@@ -106,6 +113,7 @@ def maak_lijst() -> Dict[str, Any]:
         "aantal": len(lijst),
         "producten": lijst,
         "twijfelregels": twijfel_overzicht(),
+        "productgroep_leeg": [x for x in geheugen.zonder_productgroep() if x["id"] not in {p["id"] for p in lijst}][:40],
         "wacht_op_niek": [{"id": pid, **v, "naam": (geheugen.product(pid) or {}).get("naam", "")} for pid, v in vragen.items()],
     }
 

@@ -518,6 +518,67 @@ def zoek_basis(naam: str, categorie: str = "", drempel: float = 0.90) -> Optiona
     return beste if beste is not None and beste_s >= drempel else None
 
 
+GECONTROLEERDE_BRONNEN = ("antigravity", "etiket", "barcode", "nevo")
+
+
+def _is_gecontroleerd(p: Dict[str, Any]) -> bool:
+    """Waarden die niet meer van een voorlopige schatting komen (geschikt als voorbeeld voor nieuwe producten)."""
+    return p.get("bron") in GECONTROLEERDE_BRONNEN or (p.get("bron") == "hand" and bool(p.get("eigen_waarden")))
+
+
+def _gemiddelde_macro(producten: List[Dict[str, Any]]) -> Dict[str, float]:
+    n = max(1, len(producten))
+    return {k: round(sum(float(p.get(k) or 0) for p in producten) / n, 2 if k == "zout" else 1) for k in MACRO_KEYS}
+
+
+def productgroep_van(p: Dict[str, Any]) -> str:
+    """Productgroep (subcategorie) van een product, anders die van zijn basisproduct."""
+    if p.get("subcategorie"):
+        return str(p["subcategorie"])
+    b = product(int(p["basis_id"])) if p.get("basis_id") else None
+    return str((b or {}).get("subcategorie") or "")
+
+
+def zonder_productgroep() -> List[Dict[str, Any]]:
+    """Varianten met gecontroleerde waarden maar zonder productgroep (voor de wekelijkse controle)."""
+    with get_conn() as conn:
+        rijen = [_rij(r) for r in conn.execute(
+            """SELECT v.* FROM producten v LEFT JOIN producten b ON b.id = v.basis_id
+               WHERE v.niveau = 'variant' AND COALESCE(NULLIF(v.subcategorie, ''), b.subcategorie, '') = ''
+               ORDER BY v.id"""
+        ).fetchall()]
+    return [{"id": p["id"], "naam": p["naam"], "basis": (product(p["basis_id"]) or {}).get("naam") if p.get("basis_id") else None,
+             "categorie": p["categorie"]} for p in rijen if _is_gecontroleerd(p)]
+
+
+def waarden_uit_productgroep(basisnaam: str, productgroep: str, categorie: str = "") -> Optional[Dict[str, Any]]:
+    """Terugval voor een onbekend product: gecontroleerde producten uit dezelfde productgroep in het geheugen.
+
+    1. hetzelfde basisproduct (bijv. 'Wortels'): gemiddelde van de gecontroleerde varianten, anders de basis zelf;
+    2. dezelfde productgroep (subcategorie, bijv. 'Instant noedels'): gemiddelde van de gecontroleerde producten.
+    Geeft {"macro", "label", "aantal"} of None.
+    """
+    with get_conn() as conn:
+        rijen = [_rij(r) for r in conn.execute(
+            """SELECT v.*, COALESCE(NULLIF(v.subcategorie, ''), b.subcategorie, '') AS groep
+               FROM producten v LEFT JOIN producten b ON b.id = v.basis_id
+               WHERE v.niveau = 'variant' AND v.kcal > 0"""
+        ).fetchall()]
+    basis = zoek_basis(basisnaam, categorie) if basisnaam else None
+    if basis:
+        goed = [v for v in rijen if v.get("basis_id") == basis["id"] and _is_gecontroleerd(v)]
+        if goed:
+            return {"macro": _gemiddelde_macro(goed), "label": basis["naam"], "aantal": len(goed)}
+        if _is_gecontroleerd(basis) and float(basis.get("kcal") or 0) > 0:
+            return {"macro": {k: float(basis.get(k) or 0) for k in MACRO_KEYS}, "label": basis["naam"], "aantal": 1}
+    pg = norm_naam(productgroep)
+    if pg:
+        goed = [v for v in rijen if v.get("groep") and gelijkenis(pg, v["groep"]) >= 0.9 and _is_gecontroleerd(v)]
+        if goed:
+            return {"macro": _gemiddelde_macro(goed), "label": _titel(productgroep), "aantal": len(goed)}
+    return None
+
+
 def vind_voor_maaltijd(naam: str, generiek: str, tekst: str) -> Optional[Tuple[Dict[str, Any], str]]:
     """Maaltijdonderdeel -> (product, herkomst). Merk genoemd -> variant; anders basis (incl. gerechten)."""
     zoek = [x for x in (naam, generiek) if x]
@@ -1167,6 +1228,7 @@ def controle_export() -> Dict[str, Any]:
     te_controleren = [p for p in alle if p["controle_gevraagd"] or "nuc" in p["ai_velden"].values()
                       or (p["bron"] == "hand" and not p.get("eigen_waarden", 1))]
     basis_naam = {p["id"]: p["naam"] for p in alle if p["niveau"] == "basis"}
+    basis_groep = {p["id"]: p["subcategorie"] for p in alle if p["niveau"] == "basis"}
     return {
         "uitleg": "Controleer per product de velden met bron 'nuc'. Stuur terug via POST /api/producten/controle_import "
                   "als {\"producten\": [{\"id\": .., \"velden\": {..}, \"bron_url\": \"..\", \"regels_bijwerken\": true}]}. Velden: naam, merk, winkel, "
@@ -1174,7 +1236,8 @@ def controle_export() -> Dict[str, Any]:
         "producten": [{
             "id": p["id"], "niveau": p["niveau"], "basis": basis_naam.get(p["basis_id"]) if p["basis_id"] else None,
             "naam": p["naam"], "merk": p["merk"], "winkel": p["winkel"], "categorie": p["categorie"],
-            "subcategorie": p["subcategorie"], "gewicht_g": p["gewicht_g"], "ean": p["ean"],
+            "subcategorie": p["subcategorie"] or basis_groep.get(p["basis_id"], ""),  # = productgroep
+            "gewicht_g": p["gewicht_g"], "ean": p["ean"],
             "waarden_per_100g": {k: p[k] for k in MACRO_KEYS}, "bron": p["bron"], "ai_velden": p["ai_velden"],
             "controle_gevraagd": bool(p["controle_gevraagd"]), "bonnamen": bn.get(p["id"], []),
             "eigen_waarden": bool(p.get("eigen_waarden", 0)),

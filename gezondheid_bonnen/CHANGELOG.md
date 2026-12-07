@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.15
+- Slimmere terugval voor onbekende producten op een bon. Volgorde: eigen productenlijst -> echt product (Open Food Facts) -> **productgroep** (gemiddelde van gecontroleerde producten met hetzelfde basisproduct of dezelfde productgroep) -> NEVO -> **gelijkwaardig NEVO-product** (de lokale AI kiest uit een lijstje van 12) -> categoriegemiddelde als laatste redmiddel.
+- Zulke regels blijven oranje met de reden erbij ("gelijkwaardig: productgroep Instant noedels" of "gelijkwaardig product: ... (NEVO)") en komen bij de twijfelregels van de wekelijkse controle.
+- De lokale AI geeft bij elke bonregel een productgroep (veld `subcategorie`, bijv. Wortels, Hartige taart, Instant noedels, Eiwitpoeder).
+- `te_controleren.json`: productgroep per product en een nieuwe lijst `productgroep_leeg` (gecontroleerde producten zonder productgroep) die Antigravity eenmalig kan invullen.
+
 ## 0.5.14
 - `regels_aanpassen` met `nieuw_product`: hing een bonregel aan het verkeerde product en bestaat het juiste nog niet, dan maakt de controle het juiste product aan (met gewicht per stuk en voedingswaarden) en koppelt de regel eraan.
 - Bij een andere koppeling gaat de bonnaam voortaan naar het juiste product, zodat volgende bonnen meteen goed zijn.

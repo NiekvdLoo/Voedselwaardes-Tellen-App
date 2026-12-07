@@ -1,15 +1,18 @@
 """Voedingswaarden zoeken: Cache -> NEVO 2025 v9.0 -> Open Food Facts -> Categoriegemiddelde."""
 import csv
 import json
+import logging
 import os
 import re
 import threading
 import time
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from rapidfuzz import fuzz
+
+log = logging.getLogger("voeding")
 
 
 
@@ -73,6 +76,7 @@ AFKORTINGEN = {
 }
 
 _NEVO_DATA: List[Tuple[str, str, Dict[str, float]]] = []
+_NEVO_NAAM: Dict[str, str] = {}  # zoekstring -> officiele NEVO-naam (voor weergave)
 _NEVO_LOCK = threading.Lock()
 _OFF_LOCK = threading.Lock()
 _LAST_OFF_TS = 0.0
@@ -135,6 +139,7 @@ def _laad_nevo() -> List[Tuple[str, str, Dict[str, float]]]:
                     "zout": round(na_mg * 2.5 / 1000.0, 2),
                 }
                 rijen.append((zoek, groep, macro))
+                _NEVO_NAAM.setdefault(zoek, naam)
         _NEVO_DATA = rijen
         return _NEVO_DATA
 
@@ -166,6 +171,28 @@ def zoek_nevo(naam: str, categorie: str = "") -> Optional[Tuple[Dict[str, float]
     if beste_score < 85.0 or (beste_score - tweede_score) < 5.0:
         return beste_macro, "gok", f"NEVO-match onzeker (score {round(beste_score)})"
     return beste_macro, "ok", ""
+
+
+def nevo_kandidaten(zoektermen: List[str], categorie: str = "", n: int = 12,
+                    min_score: float = 45.0) -> List[Tuple[str, str, Dict[str, float]]]:
+    """Brede lijst NEVO-producten die op een van de zoektermen lijken (voor 'gelijkwaardig product').
+
+    Geeft (officiele NEVO-naam, groep, macro).
+    """
+    nevo = _laad_nevo()
+    qs = [q for q in dict.fromkeys(normaliseer_voor_nevo(t) for t in zoektermen if t) if q]
+    if not nevo or not qs:
+        return []
+    verwachte_groepen = GROEPEN_PER_CATEGORIE.get(categorie)
+    scores: List[Tuple[float, int]] = []
+    for i, (zoek_naam, groep, _m) in enumerate(nevo):
+        s = max(max(fuzz.token_set_ratio(q, zoek_naam), 0.9 * fuzz.partial_ratio(q, zoek_naam)) for q in qs)
+        if verwachte_groepen and groep and groep != "Diversen" and groep not in verwachte_groepen:
+            s -= 15.0
+        if s >= min_score:
+            scores.append((s, i))
+    scores.sort(key=lambda x: -x[0])
+    return [(_NEVO_NAAM.get(nevo[i][0], nevo[i][0]), nevo[i][1], nevo[i][2]) for _s, i in scores[:n]]
 
 
 def _off_wacht() -> None:
@@ -330,14 +357,27 @@ def zoek_voeding(
     ean: str = "",
     generiek: str = "",
     bonnaam: str = "",
+    productgroep_fn: Optional[Callable[[], Optional[Dict[str, Any]]]] = None,
+    gelijkwaardig_fn: Optional[Callable[[], Optional[Dict[str, Any]]]] = None,
 ) -> Dict[str, Any]:
     """Voedingszoektocht voor onbekende producten (het productgeheugen komt daarvoor).
 
     Bonregel (bonnaam gegeven): eerst het echte product op Open Food Facts, dan NEVO, dan een
     twijfelachtige OFF-match, en pas daarna een voorlopige categorie-schatting.
+    Optioneel (bonregels): productgroep_fn (gecontroleerde producten uit dezelfde productgroep, na het echte
+    product) en gelijkwaardig_fn (lokale AI kiest een gelijkwaardig NEVO-product, voor de onzekere NEVO-match).
     Zonder bonnaam (maaltijden): NEVO -> OFF -> categorie.
     """
     zoekterm = (generiek or "").strip() or naam
+
+    def _probeer(fn: Optional[Callable[[], Optional[Dict[str, Any]]]]) -> Optional[Dict[str, Any]]:
+        if fn is None:
+            return None
+        try:
+            return fn()
+        except Exception as e:  # terugval mag de bon nooit laten mislukken
+            log.warning("terugvalstap mislukt: %s", e)
+            return None
 
     def _nevo() -> Optional[Tuple[Dict[str, float], str, str]]:
         hit = zoek_nevo(zoekterm, categorie=categorie)
@@ -350,12 +390,18 @@ def zoek_voeding(
         if prod and prod["status"] == "ok":
             return {"macro": prod["macro"], "voedingsbron": "OFF", "status": "ok", "reden": "",
                     "ean": prod["ean"], "off": prod}
+        pg = _probeer(productgroep_fn)
+        if pg:
+            return pg
         nevo_hit = _nevo()
         if nevo_hit and nevo_hit[1] == "ok":
             return {"macro": nevo_hit[0], "voedingsbron": "NEVO", "status": "ok", "reden": ""}
         if prod:
             return {"macro": prod["macro"], "voedingsbron": "OFF", "status": "gok", "ean": "", "off": prod,
                     "reden": f"Open Food Facts: lijkt op {prod['naam']} ({prod['score']}%), klopt dat?"}
+        gw = _probeer(gelijkwaardig_fn)
+        if gw:
+            return gw
         if nevo_hit:
             macro, status, reden = nevo_hit
             return {"macro": macro, "voedingsbron": "NEVO", "status": status, "reden": reden}

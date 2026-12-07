@@ -3,6 +3,7 @@ import base64
 import io
 import itertools
 import json
+import logging
 import os
 import queue
 import re
@@ -24,6 +25,8 @@ from .duur import STUK_GEWICHT
 from . import geheugen
 from .voeding import _off_macro, zoek_voeding
 
+log = logging.getLogger("verwerk")
+
 OLLAMA_URL = os.environ.get("BONNEN_OLLAMA", "http://76e18fb5-ollama:11434")
 TEKST_MODEL = os.environ.get("BONNEN_MODEL", "qwen3:4b")
 VISIE_MODEL = os.environ.get("BONNEN_VISIEMODEL", "qwen2.5vl:3b")
@@ -34,7 +37,8 @@ PROMPT = """Je krijgt een Nederlandse kassabon (tekst). Haal ALLE artikelregels 
 {"winkel": "...", "datum": "JJJJ-MM-DD of leeg", "totaal": 12.34,
  "regels": [{"omschrijving": "zoals op de bon", "naam_voluit": "productnaam voluit in normaal Nederlands",
              "generiek": "algemene Nederlandse productnaam zoals NEVO (zonder merk/winkel/afkorting)",
-             "merk": "merknaam, of Huismerk, of leeg", "subcategorie": "bijv. Melk, Kaas, Pasta, Chips",
+             "merk": "merknaam, of Huismerk, of leeg",
+             "subcategorie": "productgroep zonder merk, bijv. Melk, Kaas, Wortels, Hartige taart, Instant noedels, Eiwitpoeder",
              "aantal": 1, "eenheid": "g|ml|st", "inhoud": null, "gewicht_schatting_g": 250,
              "bedrag": 1.23, "voeding": true}]}
 Regels:
@@ -53,11 +57,11 @@ Regels:
 
 Voorbeelden (verzonnen):
 1) "HV MELK 1L          1,19" ->
-   {"omschrijving": "HV MELK 1L", "naam_voluit": "Halfvolle melk 1 liter", "generiek": "melk halfvolle", "aantal": 1, "eenheid": "ml", "inhoud": 1000, "gewicht_schatting_g": 1000, "bedrag": 1.19, "voeding": true}
+   {"omschrijving": "HV MELK 1L", "naam_voluit": "Halfvolle melk 1 liter", "generiek": "melk halfvolle", "subcategorie": "Melk", "aantal": 1, "eenheid": "ml", "inhoud": 1000, "gewicht_schatting_g": 1000, "bedrag": 1.19, "voeding": true}
 2) "MLTS. CAESAR        3,99" ->
-   {"omschrijving": "MLTS. CAESAR", "naam_voluit": "Maaltijdsalade caesar", "generiek": "maaltijdsalade caesar", "aantal": 1, "eenheid": "g", "inhoud": null, "gewicht_schatting_g": 350, "bedrag": 3.99, "voeding": true}
+   {"omschrijving": "MLTS. CAESAR", "naam_voluit": "Maaltijdsalade caesar", "generiek": "maaltijdsalade caesar", "subcategorie": "Maaltijdsalade", "aantal": 1, "eenheid": "g", "inhoud": null, "gewicht_schatting_g": 350, "bedrag": 3.99, "voeding": true}
 3) "SCHARREL 10ST       2,89" ->
-   {"omschrijving": "SCHARREL 10ST", "naam_voluit": "Scharreleieren 10 stuks", "generiek": "ei kippen- gekookt/rauw", "aantal": 10, "eenheid": "st", "inhoud": null, "gewicht_schatting_g": 600, "bedrag": 2.89, "voeding": true}"""
+   {"omschrijving": "SCHARREL 10ST", "naam_voluit": "Scharreleieren 10 stuks", "generiek": "ei kippen- gekookt/rauw", "subcategorie": "Eieren", "aantal": 10, "eenheid": "st", "inhoud": null, "gewicht_schatting_g": 600, "bedrag": 2.89, "voeding": true}"""
 
 VISIE_BON_PROMPT = """Je krijgt een Nederlandse kassabon (afbeelding). Haal ALLE artikelregels eruit die echt op de bon staan, ook kortingen (negatief bedrag) en statiegeld.
 Neem geen subtotaal, totaal, betaalregels, BTW, punten of zegels op.
@@ -751,6 +755,44 @@ _ALLEEN_AANTAL = re.compile(
 )
 
 
+GELIJKWAARDIG_PROMPT = """Product van een kassabon: "{naam}" (productgroep: {groep}).
+Het staat niet in de voedingstabel. Kies uit deze lijst het product dat qua soort en voedingswaarde
+het meest gelijkwaardig is. Kies 0 als geen enkel product er echt op lijkt.
+{lijst}
+Geef alleen JSON: {{"keuze": nummer}}"""
+
+
+def _kies_gelijkwaardig(naam: str, generiek: str, productgroep: str, categorie: str) -> Optional[Dict[str, Any]]:
+    """Lokale AI kiest een gelijkwaardig NEVO-product uit een korte lijst (geen vrije schatting)."""
+    from .voeding import nevo_kandidaten
+
+    kandidaten = nevo_kandidaten([generiek, naam, productgroep], categorie=categorie, n=12)
+    if not kandidaten:
+        return None
+    lijst = "\n".join(f"{i}. {k[0]}" for i, k in enumerate(kandidaten, 1))
+    uit = _ollama_chat(
+        GELIJKWAARDIG_PROMPT.format(naam=generiek or naam, groep=productgroep or "onbekend", lijst=lijst),
+        model=TEKST_MODEL, ctx=2048, keep_alive="30s", num_predict=30, timeout=180,
+    )
+    keuze = int(_getal(uit.get("keuze")) or 0)
+    if not 1 <= keuze <= len(kandidaten):
+        return None
+    nevo_naam, _groep, macro = kandidaten[keuze - 1]
+    log.info("gelijkwaardig product voor %s: %s", naam, nevo_naam)
+    return {"macro": dict(macro), "voedingsbron": "gelijkwaardig", "status": "gok",
+            "reden": f"gelijkwaardig product: {nevo_naam} (NEVO), wacht op controle"}
+
+
+def _uit_productgroep(basisnaam: str, productgroep: str, categorie: str) -> Optional[Dict[str, Any]]:
+    hit = geheugen.waarden_uit_productgroep(basisnaam, productgroep, categorie)
+    if not hit:
+        return None
+    n = hit["aantal"]
+    return {"macro": hit["macro"], "voedingsbron": "productgroep", "status": "gok",
+            "reden": f"gelijkwaardig: productgroep {hit['label']} ({n} gecontroleerd product{'en' if n != 1 else ''}), "
+                     "wacht op controle"}
+
+
 def _letters(tekst: str) -> int:
     """Aantal echte letters; de x van '2x' telt niet mee ('2xX2,19 P' heeft er 1)."""
     return len(re.sub(r"[^A-Za-zÀ-ÿ]|[xX×]", "", tekst or ""))
@@ -866,7 +908,13 @@ def _bouw_regels(
             gewicht_g, gewicht_geschat = bepaal_gewicht(
                 naam_voluit, generiek, aantal, eenheid, _getal(g.get("inhoud")), _getal(g.get("gewicht_schatting_g")), categorie
             )
-            voed = zoek_voeding(naam_voluit, winkel, categorie, generiek=generiek, bonnaam=bonnaam)
+            productgroep = str(g.get("subcategorie") or "").strip()
+            basisnaam = str(g.get("basisnaam") or "").strip() or geheugen.basisnaam_van(generiek or naam_voluit)
+            voed = zoek_voeding(
+                naam_voluit, winkel, categorie, generiek=generiek, bonnaam=bonnaam,
+                productgroep_fn=lambda: _uit_productgroep(basisnaam, productgroep, categorie),
+                gelijkwaardig_fn=lambda: _kies_gelijkwaardig(naam_voluit, generiek, productgroep, categorie),
+            )
             macro = voed["macro"]
             status = voed["status"]
             reden = voed.get("reden") or ""
