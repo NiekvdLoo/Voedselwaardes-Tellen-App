@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.5.18
+- `maaltijd_aanpassen` met `"niek_akkoord": true`: een regel die je zelf invulde mag dan toch vervangen worden, maar alleen als hij in `vervang_regel_ids` staat. Alleen gebruiken als je daar zelf om vraagt.
+
 ## 0.5.17
 - Maaltijdcontrole werkt per regel: een maaltijd waarin je zelf een regel invulde, komt nu ook op de lijst. Jouw regels (`door_niek`) blijven altijd staan; Antigravity vervangt alleen de geschatte regels (of de regels in `vervang_regel_ids`).
 

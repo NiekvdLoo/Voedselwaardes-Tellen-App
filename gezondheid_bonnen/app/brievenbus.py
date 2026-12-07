@@ -527,8 +527,10 @@ def maaltijd_aanpassen(items: List[Any]) -> List[Dict[str, Any]]:
             if not ids <= {r["id"] for r in oude}:
                 uit.append({"bon_id": bon_id, "fout": "vervang_regel_ids hoort niet (allemaal) bij deze maaltijd"})
                 continue
-            if ids & {r["id"] for r in van_niek}:
-                uit.append({"bon_id": bon_id, "fout": "regels die Niek zelf invulde worden niet vervangen"})
+            # regels van Niek alleen met zijn uitdrukkelijke akkoord, en alleen de regels die genoemd worden
+            if ids & {r["id"] for r in van_niek} and not it.get("niek_akkoord"):
+                uit.append({"bon_id": bon_id, "fout": "regels die Niek zelf invulde worden niet vervangen "
+                                                      "(alleen met \"niek_akkoord\": true als Niek dat zelf vroeg)"})
                 continue
             weg = [r for r in oude if r["id"] in ids]
         else:
