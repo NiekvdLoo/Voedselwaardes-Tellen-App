@@ -328,6 +328,7 @@
         <label>Categorie<select id="f_c">${CATS.map((c) => `<option${c === r.categorie ? " selected" : ""}>${c}</option>`).join("")}</select></label>
         <label>${r.hand_toegevoegd ? "Portie gegeten (%)" : "Mijn deel (%)"}<input id="f_d" type="number" min="0" max="100" step="5" value="${r.effectief_deel_pct}"></label>
         <label>Gaat mee (dagen)<input id="f_dur" type="number" min="1" value="${r.effectieve_dagen}"></label>
+        ${r.dagen_uitleg ? `<div class="sub full">Gaat mee: ${esc(r.dagen_uitleg)}</div>` : ""}
       </div>
       <div class="sec">Voedingswaarde per 100 g</div>
       <div class="fg">${velden.map(([k, lbl]) => `<label>${lbl}<input data-k="${k}" type="number" step="0.1" inputmode="decimal" value="${r[k]}"></label>`).join("")}</div>
@@ -592,7 +593,8 @@
         gewicht_g: Number($("f_g").value) || 0,
         categorie: $("f_c").value,
         deel_pct: Number($("f_d").value),
-        dagen: Number($("f_dur").value) || null,
+        // alleen als je de duur echt verandert, anders blijft het een standaard of geleerde waarde
+        dagen: Number($("f_dur").value) && Number($("f_dur").value) !== r.effectieve_dagen ? Number($("f_dur").value) : (r.dagen ?? null),
         voor_volgende_keer: $("f_leer").checked,
       };
       document.querySelectorAll("[data-k]").forEach((i) => { body[i.dataset.k] = Number(i.value) || 0; });

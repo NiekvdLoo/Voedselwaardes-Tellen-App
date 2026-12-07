@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.19
+- Hoe lang een product meegaat wordt geleerd per productgroep uit je aankoopritme (vanaf 6 december 2026, instelling `leren_vanaf`). Koop je dezelfde productgroep opnieuw, dan gaat de vorige aankoop precies mee tot die nieuwe aankoop (gemeten). De laatste aankoop krijgt gram gedeeld door je gemiddelde verbruik per dag (geleerd). Meerdere producten van één groep op één dag (smaken, voorraad) tellen samen als één voorraad. Maximaal 14 dagen voor vers en 180 dagen voor houdbaar.
+- Een gemeten of geleerde duur gaat voor op een eigen schatting; in de editor staat eronder waar de duur vandaan komt.
+- Opslaan in de editor legt de duur alleen nog vast als je hem echt verandert.
+
 ## 0.5.18
 - `maaltijd_aanpassen` met `"niek_akkoord": true`: een regel die je zelf invulde mag dan toch vervangen worden, maar alleen als hij in `vervang_regel_ids` staat. Alleen gebruiken als je daar zelf om vraagt.
 

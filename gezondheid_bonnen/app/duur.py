@@ -83,12 +83,108 @@ def _bereken_verse_duren(rijen: List[Dict[str, Any]]) -> Dict[int, int]:
     return uitkomst
 
 
-def effectieve_dagen_map(rijen: List[Dict[str, Any]]) -> Dict[int, int]:
+LEREN_VANAF_STANDAARD = "2026-12-06"  # vanaf deze datum staan (volgens Niek) alle boodschappenbonnen in de app
+LEREN_MAX_VERS = 14
+LEREN_MAX_HOUDBAAR = 180
+
+
+def _leren_vanaf() -> Optional[date]:
+    try:
+        return _parse_datum(get_instelling("leren_vanaf", LEREN_VANAF_STANDAARD) or LEREN_VANAF_STANDAARD)
+    except Exception:
+        return _parse_datum(LEREN_VANAF_STANDAARD)
+
+
+def _dag_tekst(n: int) -> str:
+    return f"{n} dag" if n == 1 else f"{n} dagen"
+
+
+def geleerde_duren(rijen: List[Dict[str, Any]], vanaf: Optional[date] = None) -> Dict[int, Dict[str, Any]]:
+    """Verbruik per productgroep leren uit het aankoopritme.
+
+    Per productgroep (vanaf de startdatum, alleen boodschappen, niet 'niet voor mij'):
+    - een aankoop met een latere aankoop erna gaat precies mee tot die volgende aankoop ('gemeten');
+    - de laatste aankoop krijgt gram / gemiddeld verbruik per dag ('geleerd').
+    Meerdere producten van één groep op dezelfde dag (3 smaken eiwitpoeder, 3 pakjes kokosmelk)
+    tellen als één voorraad. Pas vanaf 2 aankoopdagen; anders geeft deze functie niets voor die groep.
+    Geeft {regel_id: {"dagen", "bron", "uitleg"}}.
+    """
+    vanaf = vanaf if vanaf is not None else _leren_vanaf()
+    groepen: Dict[str, List[Tuple[date, Dict[str, Any]]]] = {}
+    for r in rijen:
+        pg = str(r.get("productgroep") or "").strip()
+        if not pg or r.get("hand_toegevoegd") or r.get("uit") or r.get("status_bon", "klaar") != "klaar":
+            continue
+        dt = _parse_datum(r.get("datum") or "")
+        if not dt or (vanaf and dt < vanaf) or not (r.get("gewicht_g") or 0) > 0:
+            continue
+        groepen.setdefault(pg.lower(), []).append((dt, r))
+
+    uitkomst: Dict[int, Dict[str, Any]] = {}
+    for items in groepen.values():
+        per_dag: Dict[date, List[Dict[str, Any]]] = {}
+        for dt, r in items:
+            per_dag.setdefault(dt, []).append(r)
+        data = sorted(per_dag)
+        if len(data) < 2:
+            continue
+        naam = str(items[0][1].get("productgroep")).strip()
+        mx = LEREN_MAX_VERS if any(r.get("categorie") in VERSE_MAX for _, r in items) else LEREN_MAX_HOUDBAAR
+        gram = {d: sum(float(r.get("gewicht_g") or 0) for r in per_dag[d]) for d in data}
+        intervallen = [max(1, min((data[i + 1] - data[i]).days, mx)) for i in range(len(data) - 1)]
+        per_dag_gram = sum(gram[d] for d in data[:-1]) / sum(intervallen)
+        for i, d in enumerate(data[:-1]):
+            for r in per_dag[d]:
+                uitkomst[r["id"]] = {"dagen": intervallen[i], "bron": "gemeten",
+                                     "uitleg": f"gemeten: na {_dag_tekst(intervallen[i])} kocht je weer {naam}"}
+        laatste = data[-1]
+        dagen = int(max(1, min(round(gram[laatste] / per_dag_gram), mx))) if per_dag_gram > 0 else 7
+        for r in per_dag[laatste]:
+            uitkomst[r["id"]] = {"dagen": dagen, "bron": "geleerd",
+                                 "uitleg": f"geleerd uit {len(data)} aankopen van {naam}: je gebruikt ongeveer "
+                                           f"{round(per_dag_gram)} g per dag"}
+    return uitkomst
+
+
+def dagen_uitleg(rijen: List[Dict[str, Any]]) -> Dict[int, Dict[str, Any]]:
+    """Per regel: hoeveel dagen, waar dat vandaan komt en een korte uitleg voor in de app."""
+    vanaf = _leren_vanaf()
+    geleerd = geleerde_duren(rijen, vanaf)
+    duren = effectieve_dagen_map(rijen, geleerd)
+    uit: Dict[int, Dict[str, Any]] = {}
+    for r in rijen:
+        rid = r["id"]
+        g = geleerd.get(rid)
+        dt = _parse_datum(r.get("datum") or "")
+        meetbaar = bool(r.get("productgroep")) and bool(dt) and (not vanaf or dt >= vanaf)
+        if g:
+            tekst = g["uitleg"]
+            if r.get("dagen") and int(r["dagen"]) != g["dagen"]:
+                tekst += f" (jouw schatting was {_dag_tekst(int(r['dagen']))})"
+            uit[rid] = {"bron": g["bron"], "uitleg": tekst}
+        elif r.get("hand_toegevoegd"):
+            uit[rid] = {"bron": "maaltijd", "uitleg": ""}
+        elif r.get("dagen"):
+            uit[rid] = {"bron": "eigen", "uitleg": "jouw schatting; wordt gemeten zodra je deze productgroep opnieuw koopt"
+                        if meetbaar else "jouw schatting"}
+        else:
+            uit[rid] = {"bron": "standaard", "uitleg": f"standaard voor {r.get('categorie') or 'deze categorie'}; "
+                        "wordt gemeten zodra je deze productgroep opnieuw koopt" if meetbaar
+                        else f"standaard voor {r.get('categorie') or 'deze categorie'}"}
+        uit[rid]["dagen"] = duren.get(rid, 7)
+    return uit
+
+
+def effectieve_dagen_map(rijen: List[Dict[str, Any]], geleerd: Optional[Dict[int, Dict[str, Any]]] = None) -> Dict[int, int]:
     verse = _bereken_verse_duren(rijen)
+    if geleerd is None:
+        geleerd = geleerde_duren(rijen)
     result: Dict[int, int] = {}
     for r in rijen:
         rid = r["id"]
-        if r["dagen"] is not None and r["dagen"] > 0:
+        if rid in geleerd:
+            result[rid] = int(geleerd[rid]["dagen"])
+        elif r["dagen"] is not None and r["dagen"] > 0:
             result[rid] = int(r["dagen"])
         elif r.get("hand_toegevoegd"):
             result[rid] = 1
@@ -112,9 +208,12 @@ def _laad_regels_met_bon() -> Tuple[List[Dict[str, Any]], Dict[int, int], float]
             dict(r)
             for r in conn.execute(
                 """
-                SELECT r.*, b.datum, b.aangemaakt, b.winkel
+                SELECT r.*, b.datum, b.aangemaakt, b.winkel, b.status AS status_bon,
+                       COALESCE(NULLIF(p.subcategorie, ''), pb.subcategorie, '') AS productgroep
                 FROM regels r
                 JOIN bonnen b ON b.id = r.bon_id
+                LEFT JOIN producten p ON p.id = r.product_id
+                LEFT JOIN producten pb ON pb.id = p.basis_id
                 WHERE b.status = 'klaar'
                 """
             ).fetchall()

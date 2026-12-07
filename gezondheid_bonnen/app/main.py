@@ -16,7 +16,7 @@ from pydantic import BaseModel
 
 from . import geheugen
 from .db import FOTOS_DIR, UPLOADS_DIR, get_conn, get_instelling, init_db, set_instelling
-from .duur import dag_detail, effectief_deel, effectieve_dagen_map, weekoverzicht
+from .duur import dag_detail, dagen_uitleg, effectief_deel, effectieve_dagen_map, weekoverzicht
 from .ha_push import lees_state, start_ha_push_loop, trigger_push
 from . import brievenbus, verwerk
 from .verwerk import get_status, splits_maaltijdtekst, start_worker, voeg_toe_aan_wachtrij
@@ -26,7 +26,7 @@ log = logging.getLogger("bonnen")
 # eigen informatieregels (brievenbus, geheugen) ook in de app-log, naast die van uvicorn
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-VERSIE = "0.5.18"
+VERSIE = "0.5.19"
 app = FastAPI(title="Voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
@@ -192,16 +192,20 @@ def api_bonnen(
         alle_regels = [
             dict(r)
             for r in conn.execute(
-                "SELECT r.*, b.datum, b.aangemaakt, b.winkel, pb.naam AS wat_het_is "
+                "SELECT r.*, b.datum, b.aangemaakt, b.winkel, b.status AS status_bon, pb.naam AS wat_het_is, "
+                "COALESCE(NULLIF(p.subcategorie, ''), pb.subcategorie, '') AS productgroep "
                 "FROM regels r JOIN bonnen b ON b.id = r.bon_id "
                 "LEFT JOIN producten p ON p.id = r.product_id "
                 "LEFT JOIN producten pb ON pb.id = COALESCE(p.basis_id, p.id)"
             ).fetchall()
         ]
-    duren = effectieve_dagen_map(alle_regels)
+    duren = dagen_uitleg(alle_regels)
     regels_per_bon: Dict[int, List[Dict[str, Any]]] = {}
     for r in alle_regels:
-        r["effectieve_dagen"] = duren.get(r["id"], 7)
+        info = duren.get(r["id"]) or {"dagen": 7, "bron": "standaard", "uitleg": ""}
+        r["effectieve_dagen"] = info["dagen"]
+        r["dagen_bron"] = info["bron"]
+        r["dagen_uitleg"] = info["uitleg"]
         r["effectief_deel_pct"] = effectief_deel(r, standaard_deel)
         regels_per_bon.setdefault(r["bon_id"], []).append(r)
 
