@@ -11,6 +11,7 @@ De database zelf blijft afgeschermd in /data.
 import json
 import logging
 import os
+import re
 import shutil
 import threading
 import time
@@ -62,7 +63,8 @@ UITLEG = (
     '{"bon_id": .., "verwacht_winkel": "..", "verwacht_datum": "JJJJ-MM-DD", "omschrijving": "zoals op de bon", '
     '"naam_voluit": "..", "generiek": "..", "aantal": 2, "bedrag": 6.38, "gewicht_per_stuk_g": 1000}}. '
     'Daarna altijd: {"bon_gecontroleerd": {"bon_id": .., "totaal": 40.36, "opmerking": ".."}} (totaal = het bedrag '
-    "incl. btw dat op de bon staat; de bon gaat dan van de lijst)."
+    "incl. btw dat op de bon staat; de bon gaat dan van de lijst; optioneel ook \"winkel\" en \"datum\"). "
+    "regels_aanpassen kan ook \"dagen\" zetten (hoe lang een product meegaat)."
 )
 
 
@@ -411,6 +413,8 @@ def regels_aanpassen(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 geheugen.verplaats_bonnaam(p["id"], winkel, r["bonnaam"])
         if it.get("aantal"):
             sets["aantal"] = max(1, int(it["aantal"]))
+        if it.get("dagen"):
+            sets["dagen"] = max(1, min(365, int(it["dagen"])))  # hoe lang het meegaat (bijv. een cadeau zonder bon)
         if it.get("gewicht_g"):
             sets["gewicht_g"] = round(float(it["gewicht_g"]), 1)
             # Antigravity zette gewicht/aantal recht: een twijfel over gewicht of aantal is daarmee opgelost (0.5.22)
@@ -470,6 +474,11 @@ def bon_gecontroleerd(opdracht: Dict[str, Any]) -> Dict[str, Any]:
         totaal = b["totaal"]
         if opdracht.get("totaal") not in (None, ""):
             totaal = round(float(opdracht["totaal"]), 2)
+        # optioneel winkel en datum rechtzetten (bijv. een cadeau zonder kassabon: winkel "Cadeau")
+        if str(opdracht.get("winkel") or "").strip():
+            conn.execute("UPDATE bonnen SET winkel = ? WHERE id = ?", (str(opdracht["winkel"]).strip()[:60], bon_id))
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", str(opdracht.get("datum") or "")):
+            conn.execute("UPDATE bonnen SET datum = ? WHERE id = ?", (str(opdracht["datum"]), bon_id))
         extra["antigravity_bon"] = {"datum": datetime.now().isoformat(timespec="seconds"),
                                     "opmerking": str(opdracht.get("opmerking") or "")[:300],
                                     "oud_totaal": b["totaal"]}

@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.5.23
+- Brievenbus: `regels_aanpassen` kan `dagen` zetten, en `bon_gecontroleerd` kan `winkel` en `datum` rechtzetten. Zo kan een cadeau zonder kassabon (bijv. xanthaangom van Sinterklaas) als aankoop langzaam meetellen.
+
 ## 0.5.22
 - `regels_aanpassen`: zet Antigravity het gewicht van een regel recht, dan verdwijnt ook de twijfel "kcal/gewicht ongewoon" of "prijs wijkt af" (de regel wordt groen).
 
