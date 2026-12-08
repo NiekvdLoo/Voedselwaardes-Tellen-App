@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.5.22
+- `regels_aanpassen`: zet Antigravity het gewicht van een regel recht, dan verdwijnt ook de twijfel "kcal/gewicht ongewoon" of "prijs wijkt af" (de regel wordt groen).
+
 ## 0.5.21
 - Open Food Facts: een huismerk van een andere winkel (bijv. Albert Heijn of Vomar op een Jumbo-bon) wordt nooit meer gekozen; het huismerk van de eigen winkel krijgt voorrang.
 - Getallencheck: past een vetpercentage of inhoud op de bon ("0,1%", "255g", "1L") niet bij het gevonden product, dan wordt de regel oranje met de reden erbij, en krijgt een product met het juiste vetpercentage voorrang.

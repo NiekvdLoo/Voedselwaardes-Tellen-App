@@ -413,7 +413,8 @@ def regels_aanpassen(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             sets["aantal"] = max(1, int(it["aantal"]))
         if it.get("gewicht_g"):
             sets["gewicht_g"] = round(float(it["gewicht_g"]), 1)
-            if r["status"] == "gok" and (r.get("reden") or "").startswith("gewicht geschat"):
+            # Antigravity zette gewicht/aantal recht: een twijfel over gewicht of aantal is daarmee opgelost (0.5.22)
+            if r["status"] == "gok" and (r.get("reden") or "").startswith(("gewicht geschat", "kcal/gewicht ongewoon", "prijs wijkt af")):
                 sets.update(status="ok", reden="")
         if not sets:
             uit.append({"regel_id": rid, "fout": "niets om aan te passen"})
