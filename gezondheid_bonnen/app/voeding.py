@@ -309,18 +309,87 @@ def zoek_off_product(naam: str, bonnaam: str = "", winkel: str = "") -> Optional
     return kies_off_product(data.get("products") or [], zoekterm, bonnaam, winkel)
 
 
+# huismerken per winkel: een huismerk van een andere winkel kan nooit op deze bon staan (0.5.21)
+HUISMERKEN: Dict[str, Tuple[str, ...]] = {
+    "albert heijn": ("albert heijn", "ah", "ah biologisch", "ah excellent", "ah terra"),
+    "jumbo": ("jumbo",),
+    "lidl": ("lidl", "milbona", "pilos", "solevita", "combino", "freeway", "crownfield", "chef select", "deluxe", "vitasia"),
+    "aldi": ("aldi", "milsani", "farmer's market", "golden bridge"),
+    "plus": ("plus",),
+    "dirk": ("dirk", "1 de beste"),
+    "vomar": ("vomar",),
+    "hoogvliet": ("hoogvliet",),
+    "spar": ("spar",),
+    "coop": ("coop",),
+    "ekoplaza": ("ekoplaza",),
+    "dekamarkt": ("dekamarkt",),
+    "kruidvat": ("kruidvat",),
+    "etos": ("etos",),
+}
+
+
+def _winkel_sleutel(winkel: str) -> str:
+    w = (winkel or "").strip().lower()
+    if w in ("ah", "albert heijn", "ah to go"):
+        return "albert heijn"
+    for k in HUISMERKEN:
+        if k in w:
+            return k
+    return w
+
+
+def _ander_huismerk(p: Dict[str, Any], winkel: str) -> str:
+    """Naam van de andere winkel als het product een huismerk van een andere supermarkt is, anders ''."""
+    eigen = _winkel_sleutel(winkel)
+    if not eigen:
+        return ""
+    merken = [m.strip().lower() for m in str(p.get("brands") or "").split(",") if m.strip()]
+    pnaam = str(p.get("product_name_nl") or p.get("product_name") or "").strip().lower()
+    for k, woorden in HUISMERKEN.items():
+        if k == eigen:
+            continue
+        if any(m in woorden for m in merken) or any(pnaam.startswith(x + " ") for x in woorden if len(x) > 2 or x == "ah"):
+            return k
+    return ""
+
+
+_PCT_RE = re.compile(r"(\d{1,2}(?:[.,]\d)?)\s*%")
+_INHOUD_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(kg|gr|g|ml|cl|ltr|liter|l)\b", re.I)
+
+
+def _afwijking_bon(bonnaam: str, p: Dict[str, Any], macro: Dict[str, float]) -> str:
+    """Getallen op de bon (vetpercentage, inhoud) die niet passen bij het gevonden product. '' als alles past."""
+    t = (bonnaam or "").lower()
+    m = _PCT_RE.search(t)
+    if m:
+        pct = _num(m.group(1).replace(",", "."))
+        vet = float(macro.get("vet") or 0)
+        if 0 <= pct < 50 and abs(vet - pct) > max(1.5, 0.5 * pct):
+            return f"op de bon {m.group(1)}% vet, product heeft {vet:g} g vet per 100 g"
+    m = _INHOUD_RE.search(t)
+    gew = _off_gewicht(p)
+    if m and gew > 0:
+        getal, eenheid = _num(m.group(1).replace(",", ".")), m.group(2).lower()
+        bon_g = getal * {"kg": 1000, "l": 1000, "ltr": 1000, "liter": 1000, "cl": 10}.get(eenheid, 1)
+        if bon_g > 0 and not (0.8 <= gew / bon_g <= 1.25):
+            return f"op de bon {m.group(0)}, product is {gew:g} g"
+    return ""
+
+
 def kies_off_product(producten: List[Dict[str, Any]], zoekterm: str, bonnaam: str = "",
                      winkel: str = "") -> Optional[Dict[str, Any]]:
-    """Kies uit OFF-zoekresultaten het product dat het best bij de bonregel past."""
+    """Kies uit OFF-zoekresultaten het product dat het best bij de bonregel past.
+    Nooit een huismerk van een andere winkel; past een getal van de bon (vet %, inhoud) niet, dan 'gok'."""
     vraag = normaliseer_voor_nevo(zoekterm)
     vraag_bon = normaliseer_voor_nevo(bonnaam) if bonnaam else ""
-    w = (winkel or "").strip().lower()
-    w_woorden = {"albert heijn": ("albert heijn", "ah"), "ah": ("albert heijn", "ah")}.get(w, (w,) if w else ())
+    w_woorden = HUISMERKEN.get(_winkel_sleutel(winkel), ((winkel or "").strip().lower(),) if winkel else ())
     scores: List[Tuple[float, Dict[str, Any]]] = []
     for p in producten:
         m = _off_macro(p)
         pnaam = str(p.get("product_name_nl") or p.get("product_name") or "").strip()
         if m is None or not pnaam:
+            continue
+        if bonnaam and _ander_huismerk(p, winkel):
             continue
         kandidaat = normaliseer_voor_nevo(pnaam)
         score = float(fuzz.token_set_ratio(vraag, kandidaat))
@@ -329,6 +398,8 @@ def kies_off_product(producten: List[Dict[str, Any]], zoekterm: str, bonnaam: st
         merken_winkels = f"{p.get('brands') or ''},{p.get('stores') or ''}".lower()
         if w_woorden and any(re.search(r"\b" + re.escape(x) + r"\b", merken_winkels) for x in w_woorden):
             score += 5.0
+        if bonnaam and _afwijking_bon(bonnaam, p, m).startswith("op de bon") and "vet" in _afwijking_bon(bonnaam, p, m):
+            score -= 15.0  # ander vetpercentage: liever een ander product
         scores.append((min(100.0, score), p))
     if not scores:
         return None
@@ -338,6 +409,9 @@ def kies_off_product(producten: List[Dict[str, Any]], zoekterm: str, bonnaam: st
     if beste < 65.0:
         return None
     status = "ok" if beste >= 80.0 and (beste - tweede >= 5.0 or len(scores) == 1) else "gok"
+    afwijking = _afwijking_bon(bonnaam, p, _off_macro(p) or {}) if bonnaam else ""
+    if afwijking:
+        status = "gok"
     pnaam = str(p.get("product_name_nl") or p.get("product_name") or "").strip()
     merk = str(p.get("brands") or "").split(",")[0].strip()
     officieel = pnaam if not merk or merk.lower() in pnaam.lower() else f"{merk} {pnaam}"
@@ -346,7 +420,7 @@ def kies_off_product(producten: List[Dict[str, Any]], zoekterm: str, bonnaam: st
     return {
         "macro": _off_macro(p), "status": status, "score": round(beste),
         "naam": officieel, "merk": merk, "inhoud": hoeveel, "gewicht_g": _off_gewicht(p), "ean": code,
-        "url": f"https://nl.openfoodfacts.org/product/{code}" if code else "",
+        "url": f"https://nl.openfoodfacts.org/product/{code}" if code else "", "afwijking": afwijking,
     }
 
 
@@ -398,7 +472,8 @@ def zoek_voeding(
             return {"macro": nevo_hit[0], "voedingsbron": "NEVO", "status": "ok", "reden": ""}
         if prod:
             return {"macro": prod["macro"], "voedingsbron": "OFF", "status": "gok", "ean": "", "off": prod,
-                    "reden": f"Open Food Facts: lijkt op {prod['naam']} ({prod['score']}%), klopt dat?"}
+                    "reden": f"Open Food Facts: lijkt op {prod['naam']} ({prod['score']}%)"
+                             + (f", maar {prod['afwijking']}" if prod.get("afwijking") else "") + ", klopt dat?"}
         gw = _probeer(gelijkwaardig_fn)
         if gw:
             return gw

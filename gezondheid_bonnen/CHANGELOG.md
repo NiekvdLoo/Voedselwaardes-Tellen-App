@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.21
+- Open Food Facts: een huismerk van een andere winkel (bijv. Albert Heijn of Vomar op een Jumbo-bon) wordt nooit meer gekozen; het huismerk van de eigen winkel krijgt voorrang.
+- Getallencheck: past een vetpercentage of inhoud op de bon ("0,1%", "255g", "1L") niet bij het gevonden product, dan wordt de regel oranje met de reden erbij, en krijgt een product met het juiste vetpercentage voorrang.
+- "Scharrel M/L 12st": 12 is de inhoud van één doos, niet het aantal dozen. Een eerder geleerde prijs per ei wordt omgerekend naar de doos.
+
 ## 0.5.20
 - Het totaal van de bon is nu het bedrag dat je betaalde (Totaal incl. btw / Te betalen), niet meer het btw-totaal of de korting.
 - Controle bij het verwerken: tellen de regels (ook korting, statiegeld en non-food) niet op tot het totaal, dan krijgt de bon "nakijken" en "mist € X".

@@ -727,10 +727,20 @@ def _regel_uit_geheugen(
 ) -> Dict[str, Any]:
     """Bekend product: waarden uit het geheugen, aantal uit de bon of via de eenheidsprijs."""
     aantal = int(_getal(g.get("aantal")) or 0)
-    if aantal <= 0:
-        ref0 = geheugen.eenheidsprijs(p["id"], winkel)
+    ref0 = geheugen.eenheidsprijs(p["id"], winkel)
+    namen = " ".join(str(x or "") for x in (g.get("omschrijving"), g.get("naam_voluit"), p.get("naam")))
+    m_st = re.search(r"\b(\d{1,2})\s*(?:st|stk|stuks?)\b", namen, re.I)
+    stuks = int(m_st.group(1)) if m_st else 0
+    per_stuk_geleerd = False
+    if stuks > 1 and ref0 and prijs > 0 and prijs / ref0 >= 0.75 * stuks:
+        # eerder geleerd als prijs per ei i.p.v. per doos: omrekenen naar de doos
+        ref0, per_stuk_geleerd = ref0 * stuks, True
+    if stuks > 1 and aantal == stuks:
+        # "Scharrel M/L 12st": 12 is de inhoud van één doos, niet het aantal dozen (0.5.21)
         aantal = int(round(prijs / ref0)) if ref0 and prijs > 0 else 1
-        aantal = max(1, min(50, aantal))
+    if aantal <= 0:
+        aantal = int(round(prijs / ref0)) if ref0 and prijs > 0 else 1
+    aantal = max(1, min(50, aantal))
     categorie = _basis_categorie(p)
     gewicht_g = float(p.get("gewicht_g") or 0) * aantal
     geschat = False
@@ -743,6 +753,8 @@ def _regel_uit_geheugen(
     status, reden = "ok", ""
     # prijscheck: wijkt de stukprijs meer dan 20 % af van ALLE recente prijzen, dan is het misschien een ander pak
     eerder = geheugen.recente_prijzen(p["id"], winkel)
+    if per_stuk_geleerd:
+        eerder = [x * stuks if x * stuks <= 2 * ref0 else x for x in eerder]
     stukprijs = prijs / aantal if prijs > 0 else 0.0
     if herkomst == "geheugen_fuzzy":
         status, reden = "gok", reden_fuzzy
