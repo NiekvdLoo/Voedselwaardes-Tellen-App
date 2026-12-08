@@ -244,6 +244,7 @@
           <span class="tag">${esc(b.bron)}</span>
           ${gokAantal ? `<span class="tag w">${gokAantal} gok</span>` : ""}
           ${b.nakijken ? `<span class="tag w">nakijken</span>` : ""}
+          ${b.verschil > 0 ? `<span class="tag w">mist € ${nf(b.verschil, 2)}</span>` : ""}
           <span class="r">
             <span class="num">${nf(totKcal)} kcal</span>
             ${b.soort !== "maaltijd" ? `<span class="num hide-s">€ ${nf(totPrijs, 2)}</span>` : ""}
@@ -254,13 +255,14 @@
           <input placeholder="Winkel" data-mw="${b.id}" value="${esc(b.winkel)}">
           <input type="date" data-md="${b.id}" value="${esc(b.datum)}">
           <button class="btn" data-ms="${b.id}" style="min-height:36px;padding:6px 12px">Bewaar</button></div>` : ""}
+        ${isO && b.verschil > 0 ? `<div class="jouw-tekst">De producten tellen op tot € ${nf(b.totaal - b.verschil, 2)}, de bon is € ${nf(b.totaal, 2)}: er mist waarschijnlijk een product van ongeveer € ${nf(b.verschil, 2)}. Antigravity zoekt het op bij de wekelijkse controle.</div>` : ""}
         ${isO && b.jouw_tekst ? `<div class="jouw-tekst">Jij schreef: “${esc(b.jouw_tekst)}”</div>` : ""}
         ${isO && b.heeft_upload ? `<div class="bon-top">${b.upload_pdf ? `<a class="btn sec2 klein" href="api/bon/${b.id}/upload" target="_blank" rel="noopener">Bon bekijken (pdf)</a>`
           : `<button class="btn sec2 klein" data-bb="${b.id}">${state.bonBeeld.has(b.id) ? "Bon verbergen" : "Bon bekijken"}</button>`}</div>` : ""}
         ${isO && state.bonBeeld.has(b.id) && b.heeft_upload && !b.upload_pdf ? `<div class="bon-beeld"><img src="api/bon/${b.id}/upload" alt="Foto van de bon"></div>` : ""}
         ${isO ? `<table><thead><tr><th>Product</th><th class="n hide-s">Gewicht</th><th class="n">kcal</th><th class="n hide-s">E / K / V</th><th class="n">Deel</th></tr></thead>
           <tbody>${rs.map((r) => `<tr class="l${state.selRegelId === r.id ? " sel" : ""}${r.uit ? " uit" : ""}" data-r="${r.id}" tabindex="0">
-            <td><i class="st-dot" style="background:${KL[r.status] || "var(--k)"}"></i>${esc(r.naam)}${r.foto_pad ? " 📷" : ""}${watHetIs(r)}</td>
+            <td><i class="st-dot" style="background:${KL[r.status] || "var(--k)"}"></i>${r.keer > 1 ? `<b>${r.keer}×</b> ` : ""}${esc(r.naam)}${r.foto_pad ? " 📷" : ""}${watHetIs(r)}</td>
             <td class="n hide-s">${r.gewicht_g ? nf(r.gewicht_g) + " g" : "–"}</td>
             <td class="n">${nf(totMacro(r, "kcal"))}</td>
             <td class="n hide-s">${nf(totMacro(r, "eiwit"))} / ${nf(totMacro(r, "kh"))} / ${nf(totMacro(r, "vet"))}</td>

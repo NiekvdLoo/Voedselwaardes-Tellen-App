@@ -2,6 +2,7 @@
 import hmac
 import logging
 import json
+import re
 import os
 import secrets
 import shutil
@@ -26,7 +27,7 @@ log = logging.getLogger("bonnen")
 # eigen informatieregels (brievenbus, geheugen) ook in de app-log, naast die van uvicorn
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-VERSIE = "0.5.19"
+VERSIE = "0.5.20"
 app = FastAPI(title="Voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
@@ -174,6 +175,22 @@ def api_week(van: Optional[str] = Query(default=None)) -> Dict[str, Any]:
     return weekoverzicht(start)
 
 
+def _keer_gekocht(r: Dict[str, Any]) -> int:
+    """'2x' tonen als je hetzelfde product vaker kocht: aantal x gewicht per stuk = gewicht van de regel.
+    Niet bij stuks in één verpakking (bijv. 'eieren 12 stuks')."""
+    try:
+        n = int(r.get("aantal") or 1)
+        stuk = float(r.get("product_gewicht_g") or 0)
+        g = float(r.get("gewicht_g") or 0)
+    except (TypeError, ValueError):
+        return 1
+    if n < 2 or n > 20 or stuk <= 0 or g <= 0 or abs(n * stuk - g) > 0.05 * g:
+        return 1
+    if re.search(rf"\b{n}\s*(st|stuks|x)\b", f"{r.get('naam') or ''} {r.get('bonnaam') or ''}", re.I):
+        return 1
+    return n
+
+
 @app.get("/api/bonnen")
 def api_bonnen(
     winkel: str = Query(default=""),
@@ -193,7 +210,7 @@ def api_bonnen(
             dict(r)
             for r in conn.execute(
                 "SELECT r.*, b.datum, b.aangemaakt, b.winkel, b.status AS status_bon, pb.naam AS wat_het_is, "
-                "COALESCE(NULLIF(p.subcategorie, ''), pb.subcategorie, '') AS productgroep "
+                "COALESCE(NULLIF(p.subcategorie, ''), pb.subcategorie, '') AS productgroep, p.gewicht_g AS product_gewicht_g "
                 "FROM regels r JOIN bonnen b ON b.id = r.bon_id "
                 "LEFT JOIN producten p ON p.id = r.product_id "
                 "LEFT JOIN producten pb ON pb.id = COALESCE(p.basis_id, p.id)"
@@ -206,6 +223,7 @@ def api_bonnen(
         r["effectieve_dagen"] = info["dagen"]
         r["dagen_bron"] = info["bron"]
         r["dagen_uitleg"] = info["uitleg"]
+        r["keer"] = _keer_gekocht(r)
         r["effectief_deel_pct"] = effectief_deel(r, standaard_deel)
         regels_per_bon.setdefault(r["bon_id"], []).append(r)
 
@@ -226,6 +244,14 @@ def api_bonnen(
             ] if b["soort"] != "maaltijd" else []
         except Exception:
             b["niet_meegeteld"] = []
+        try:
+            ex = json.loads(b.get("extra_json") or "{}")
+            # verschil tussen bontotaal en de som van de regels: er mist waarschijnlijk een product
+            b["verschil"] = ex.get("verschil") if b["soort"] != "maaltijd" and not ex.get("antigravity_bon") else None
+            b["antigravity_bon"] = ex.get("antigravity_bon") or None
+        except Exception:
+            b["verschil"] = None
+            b["antigravity_bon"] = None
         if b["soort"] == "maaltijd":
             try:
                 b["jouw_tekst"] = str(json.loads(b.get("extra_json") or "{}").get("tekst") or "")

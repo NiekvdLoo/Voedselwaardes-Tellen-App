@@ -397,16 +397,27 @@ def haal_metadata(ruwe_tekst: str) -> Tuple[str, str, Optional[float]]:
     return _detecteer_winkel("", ruwe_tekst), _detecteer_datum("", ruwe_tekst), _detecteer_totaal(ruwe_tekst)
 
 
+_GEEN_EINDTOTAAL = re.compile(r"subtotaal|btw|korting|voordeel|bespaard|besparing|punten|zegels|excl", re.I)
+
+
 def _detecteer_totaal(tekst: str) -> Optional[float]:
-    gevonden: List[float] = []
+    """Het bedrag dat je betaalde. Voorkeur: 'Totaal (incl. BTW)' of 'Te betalen'; nooit het BTW-totaal,
+    de korting of het subtotaal (0.5.20: Jumbo-bon gaf eerst het bedrag zonder btw)."""
+    voorkeur: List[float] = []
+    gewoon: List[float] = []
     for regel in tekst.splitlines():
-        if re.search(r"\b(totaal|te\s+betalen)\b", regel, re.I) and not re.search(r"subtotaal", regel, re.I):
-            m = re.search(r"(\d+[.,]\d{2})\s*[€a-zA-Z]*\s*$", regel)
-            if m:
-                val = _getal(m.group(1))
-                if val is not None:
-                    gevonden.append(val)
-    return gevonden[-1] if gevonden else None
+        if not re.search(r"\b(totaal|te\s+betalen)\b", regel, re.I):
+            continue
+        incl = re.search(r"incl|te\s+betalen", regel, re.I)
+        if _GEEN_EINDTOTAAL.search(re.sub(r"incl\.?\s*btw", "", regel, flags=re.I)):
+            continue
+        m = re.search(r"(\d+[.,]\d{2})\s*[€a-zA-Z]*\s*$", regel)
+        val = _getal(m.group(1)) if m else None
+        if val is not None:
+            (voorkeur if incl else gewoon).append(val)
+    if voorkeur:
+        return voorkeur[0]
+    return gewoon[0] if gewoon else None
 
 
 def ocr(pad: str, psm: str = "4") -> str:
@@ -822,7 +833,10 @@ def _voeg_aantalregels_samen(regels: List[Dict[str, Any]]) -> List[Dict[str, Any
             vorige = uit[-1] if uit else None
             volgende = regels[i + 1] if i + 1 < len(regels) and _letters(naam(regels[i + 1])) >= 2 else None
             klopt = lambda x: x is not None and abs((_getal(x.get("bedrag")) or 0) - totaal) < 0.02
-            doel = vorige if klopt(vorige) else volgende if klopt(volgende) else (volgende or vorige)
+            zonder_bedrag = lambda x: x is not None and not (_getal(x.get("bedrag")) or 0)
+            # Jumbo/AH: eerst de naam (zonder bedrag), op de regel eronder "2 X 3,19  6,38" -> hoort bij de vorige
+            doel = (vorige if klopt(vorige) else volgende if klopt(volgende)
+                    else vorige if zonder_bedrag(vorige) else (volgende or vorige))
             if doel is not None:
                 doel["aantal"] = aantal
                 if not (_getal(doel.get("bedrag")) or 0):
@@ -1007,6 +1021,11 @@ def _sla_bonregels_op(
 ) -> None:
     """Eerst het productgeheugen (exact, dan bijna gelijk); alleen onbekende regels via NEVO/OFF + leren."""
     regels_raw = _voeg_aantalregels_samen(regels_raw)
+    # controle: tellen alle regels (ook korting, statiegeld en non-food) op tot het totaal? Zo niet, dan mist er iets
+    som_regels = round(sum((_getal(g.get("bedrag")) or 0.0) for g in regels_raw), 2)
+    verschil = round(totaal - som_regels, 2) if totaal is not None else None
+    if verschil is not None and abs(verschil) > 0.10:
+        nakijken = 1
     opgeslagen, aankopen, overgeslagen = _bouw_regels(bon_id, winkel, nakijken, regels_raw, hand_regels, extra_reden)
     try:
         extra = json.loads(extra_json) if extra_json else {}
@@ -1015,6 +1034,9 @@ def _sla_bonregels_op(
     except ValueError:
         extra = {"info": extra_json}
     extra["niet_meegeteld"] = overgeslagen
+    extra["som_regels"] = som_regels
+    if verschil is not None and abs(verschil) > 0.10:
+        extra["verschil"] = verschil  # positief: er mist een product van ongeveer dit bedrag
     extra_json = json.dumps(extra, ensure_ascii=False)
 
     duur_sec = round(time.time() - t0, 1)
@@ -1108,9 +1130,7 @@ def _verwerk_bon(bon_id: int) -> None:
 
     winkel = winkel_meta or _detecteer_winkel(str(uitkomst.get("winkel") or ""), schone_tekst)
     datum = datum_meta or _detecteer_datum(str(uitkomst.get("datum") or ""), schone_tekst)
-    totaal = _getal(uitkomst.get("totaal"))
-    if totaal is None:
-        totaal = totaal_meta
+    totaal = totaal_meta if totaal_meta is not None else _getal(uitkomst.get("totaal"))
 
     regels_raw = [g for g in (uitkomst.get("regels") or []) if isinstance(g, dict)]
     som_alle = sum((_getal(g.get("bedrag")) or 0.0) for g in regels_raw)

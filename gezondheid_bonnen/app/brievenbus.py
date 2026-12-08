@@ -55,7 +55,14 @@ UITLEG = (
     '"tekst_bevat": "..", "onderdelen": [{"naam": "Pistolet", "gram": 120, "product_id": ..}], "zeker": true, '
     '"toelichting": "2 x 60 g"}]} (per onderdeel product_id of "nieuw_product": {naam, categorie, subcategorie, 8 waarden '
     'per 100 g, bron_url}); zeker=true wordt groen, false blijft oranje. Regels met door_niek=true blijven altijd staan; '
-    'met "vervang_regel_ids" vervang je alleen die regels.'
+    'met "vervang_regel_ids" vervang je alleen die regels. '
+    "bonnen_controleren = boodschappenbonnen die nog niet tegen de bonfoto zijn gelegd (verschil > 0: de regels tellen "
+    "niet op tot het totaal, er mist waarschijnlijk een product van ongeveer dat bedrag). Foto: "
+    '{"producten": [{"actie": "bonfoto", "bon_id": ..}]}. Ontbrekend product toevoegen: {"bonregel_toevoegen": '
+    '{"bon_id": .., "verwacht_winkel": "..", "verwacht_datum": "JJJJ-MM-DD", "omschrijving": "zoals op de bon", '
+    '"naam_voluit": "..", "generiek": "..", "aantal": 2, "bedrag": 6.38, "gewicht_per_stuk_g": 1000}}. '
+    'Daarna altijd: {"bon_gecontroleerd": {"bon_id": .., "totaal": 40.36, "opmerking": ".."}} (totaal = het bedrag '
+    "incl. btw dat op de bon staat; de bon gaat dan van de lijst)."
 )
 
 
@@ -120,6 +127,7 @@ def maak_lijst() -> Dict[str, Any]:
         "producten": lijst,
         "twijfelregels": twijfel_overzicht(),
         "maaltijden": maaltijden_lijst(),
+        "bonnen_controleren": bonnen_controleren(),
         "productgroep_leeg": [x for x in geheugen.zonder_productgroep() if x["id"] not in {p["id"] for p in lijst}][:40],
         "wacht_op_niek": [{"id": pid, **v, "naam": (geheugen.product(pid) or {}).get("naam", "")} for pid, v in vragen.items()],
     }
@@ -421,6 +429,54 @@ def regels_aanpassen(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 MAALTIJD_DAGEN = 14
 
 
+def bonnen_controleren() -> List[Dict[str, Any]]:
+    """Boodschappenbonnen van de laatste 21 dagen die Antigravity nog niet tegen de bonfoto heeft gelegd.
+    Bonnen waar de regels niet optellen tot het totaal (verschil) staan bovenaan."""
+    grens = (date.today() - timedelta(days=21)).isoformat()
+    uit: List[Dict[str, Any]] = []
+    with get_conn() as conn:
+        bonnen = conn.execute(
+            "SELECT id, winkel, datum, totaal, upload_pad, extra_json FROM bonnen "
+            "WHERE soort != 'maaltijd' AND status = 'klaar' AND datum >= ? ORDER BY datum, id", (grens,)
+        ).fetchall()
+        for b in bonnen:
+            extra = _maaltijd_extra(b)
+            if extra.get("antigravity_bon"):
+                continue
+            regels = [dict(r) for r in conn.execute(
+                "SELECT id AS regel_id, naam, bonnaam, aantal, gewicht_g, prijs, status FROM regels WHERE bon_id = ? ORDER BY id",
+                (b["id"],))]
+            uit.append({
+                "bon_id": b["id"], "winkel": b["winkel"], "datum": b["datum"], "totaal_volgens_app": b["totaal"],
+                "som_regels": extra.get("som_regels"), "verschil": extra.get("verschil"),
+                "foto_bewaard": bool(b["upload_pad"] and os.path.isfile(b["upload_pad"])),
+                "regels": regels,
+                "niet_meegeteld": [{k: x.get(k) for k in ("naam", "bedrag", "reden")} for x in (extra.get("niet_meegeteld") or [])],
+            })
+    uit.sort(key=lambda x: (0 if (x["verschil"] or 0) > 0.10 else 1, x["datum"]))
+    return uit
+
+
+def bon_gecontroleerd(opdracht: Dict[str, Any]) -> Dict[str, Any]:
+    """Antigravity heeft de bon tegen de foto gelegd (en ontbrekende producten toegevoegd met bonregel_toevoegen).
+    Optioneel het juiste totaal (incl. btw). Daarna staat de bon niet meer op de lijst."""
+    bon_id = int(opdracht.get("bon_id") or 0)
+    with get_conn() as conn:
+        b = conn.execute("SELECT id, totaal, extra_json, soort FROM bonnen WHERE id = ?", (bon_id,)).fetchone()
+        if not b or b["soort"] == "maaltijd":
+            raise ValueError(f"bon {bon_id} bestaat niet of is een maaltijd")
+        extra = _maaltijd_extra(b)
+        totaal = b["totaal"]
+        if opdracht.get("totaal") not in (None, ""):
+            totaal = round(float(opdracht["totaal"]), 2)
+        extra["antigravity_bon"] = {"datum": datetime.now().isoformat(timespec="seconds"),
+                                    "opmerking": str(opdracht.get("opmerking") or "")[:300],
+                                    "oud_totaal": b["totaal"]}
+        conn.execute("UPDATE bonnen SET totaal = ?, nakijken = 0, extra_json = ? WHERE id = ?",
+                     (totaal, json.dumps(extra, ensure_ascii=False), bon_id))
+    return {"bon_id": bon_id, "totaal": totaal, "gecontroleerd": True}
+
+
 def _maaltijd_extra(b: Any) -> Dict[str, Any]:
     try:
         return json.loads(b["extra_json"] or "{}")
@@ -625,6 +681,8 @@ def _verwerk_antwoord(data: Dict[str, Any]) -> Dict[str, Any]:
         speciaal["geen_voeding"] = geen_voeding(data["geen_voeding"])
     if isinstance(data.get("bonregel_toevoegen"), dict):
         speciaal["bonregel_toevoegen"] = bonregel_toevoegen(data["bonregel_toevoegen"])
+    if isinstance(data.get("bon_gecontroleerd"), dict):
+        speciaal["bon_gecontroleerd"] = bon_gecontroleerd(data["bon_gecontroleerd"])
     if isinstance(data.get("maaltijdfoto"), dict):
         speciaal["maaltijdfoto"] = maaltijdfoto(data["maaltijdfoto"])
     if isinstance(data.get("maaltijd_aanpassen"), list):

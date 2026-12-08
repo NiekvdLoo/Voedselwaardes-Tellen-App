@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.20
+- Het totaal van de bon is nu het bedrag dat je betaalde (Totaal incl. btw / Te betalen), niet meer het btw-totaal of de korting.
+- Controle bij het verwerken: tellen de regels (ook korting, statiegeld en non-food) niet op tot het totaal, dan krijgt de bon "nakijken" en "mist € X".
+- "2 X 3,19" onder een productnaam zonder bedrag hoort nu bij dat product (Jumbo: Drink Almond werd overgeslagen).
+- In de lijst staat "2×" bij producten die je vaker kocht.
+- Brievenbus: `bonnen_controleren` (boodschappenbonnen van de laatste 21 dagen die nog niet tegen de foto zijn gelegd) en actie `bon_gecontroleerd` (juist totaal, bon van de lijst). Ontbrekende producten voegt Antigravity toe met `bonregel_toevoegen`.
+
 ## 0.5.19
 - Hoe lang een product meegaat wordt geleerd per productgroep uit je aankoopritme (vanaf 6 december 2026, instelling `leren_vanaf`). Koop je dezelfde productgroep opnieuw, dan gaat de vorige aankoop precies mee tot die nieuwe aankoop (gemeten). De laatste aankoop krijgt gram gedeeld door je gemiddelde verbruik per dag (geleerd). Meerdere producten van één groep op één dag (smaken, voorraad) tellen samen als één voorraad. Maximaal 14 dagen voor vers en 180 dagen voor houdbaar.
 - Een gemeten of geleerde duur gaat voor op een eigen schatting; in de editor staat eronder waar de duur vandaan komt.
