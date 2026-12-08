@@ -99,15 +99,31 @@ def _dag_tekst(n: int) -> str:
     return f"{n} dag" if n == 1 else f"{n} dagen"
 
 
+LEER_GEWICHT = 0.30        # hoe zwaar een nieuw meetpunt telt (recente aankopen wegen zwaarder)
+LEER_GEWICHT_UITSCHIETER = 0.15  # meetpunt dat meer dan 2x afwijkt (bijv. alvast gekocht)
+MAX_DOORSCHUIVEN = 60      # een voorraad schuift hooguit zoveel dagen door
+
+
+def _startduur(regels: List[Dict[str, Any]]) -> int:
+    """Duur van de eerste aankoop als startwaarde: jouw duur, anders de standaard van de categorie."""
+    eigen = [int(r["dagen"]) for r in regels if r.get("dagen")]
+    if eigen:
+        return max(eigen)
+    cat = regels[0].get("categorie") or ""
+    return VERSE_MAX.get(cat) or VASTE_STANDAARDEN.get(cat, 7)
+
+
 def geleerde_duren(rijen: List[Dict[str, Any]], vanaf: Optional[date] = None) -> Dict[int, Dict[str, Any]]:
-    """Verbruik per productgroep leren uit het aankoopritme.
+    """Verbruik per productgroep leren uit het aankoopritme, als lopend gemiddelde (0.5.25).
 
     Per productgroep (vanaf de startdatum, alleen boodschappen, niet 'niet voor mij'):
-    - een aankoop met een latere aankoop erna gaat precies mee tot die volgende aankoop ('gemeten');
-    - de laatste aankoop krijgt gram / gemiddeld verbruik per dag ('geleerd').
-    Meerdere producten van één groep op dezelfde dag (3 smaken eiwitpoeder, 3 pakjes kokosmelk)
-    tellen als één voorraad. Pas vanaf 2 aankoopdagen; anders geeft deze functie niets voor die groep.
-    Geeft {regel_id: {"dagen", "bron", "uitleg"}}.
+    - startwaarde: gram / duur van de eerste aankoop (jouw duur of de standaard);
+    - elke volgende aankoop is een meetpunt (gram van de vorige aankoop / dagen ertussen) dat voor 30 % meetelt,
+      of 15 % als het meer dan 2x afwijkt (bijv. alvast gekocht); een door jou vastgezette duur telt als meetpunt;
+    - elke aankoop gaat mee: gram / huidig verbruik per dag; jouw vastgezette duur gaat altijd voor;
+    - voorraad: is de vorige aankoop nog niet op, dan begint de volgende pas als die op is.
+    Meerdere producten van één groep op dezelfde dag tellen als één voorraad. Pas vanaf 2 aankoopdagen.
+    Geeft {regel_id: {"dagen", "bron", "uitleg", "start"}}.
     """
     vanaf = vanaf if vanaf is not None else _leren_vanaf()
     groepen: Dict[str, List[Tuple[date, Dict[str, Any]]]] = {}
@@ -133,29 +149,45 @@ def geleerde_duren(rijen: List[Dict[str, Any]], vanaf: Optional[date] = None) ->
         gram = {d: sum(float(r.get("gewicht_g") or 0) for r in per_dag[d]) for d in data}
         vast = {d: max(int(r.get("dagen") or 0) for r in per_dag[d] if r.get("dagen_vast"))
                 for d in data if any(r.get("dagen_vast") and r.get("dagen") for r in per_dag[d])}
-        # een aankoop die je zelf vastzette (bijv. alvast gekocht) telt met jouw duur, niet tot de volgende aankoop
-        intervallen = [vast.get(data[i]) or max(1, min((data[i + 1] - data[i]).days, mx)) for i in range(len(data) - 1)]
-        per_dag_gram = sum(gram[d] for d in data[:-1]) / sum(intervallen)
-        for i, d in enumerate(data[:-1]):
+
+        # 1. verbruik per dag als lopend gemiddelde
+        verbruik = gram[data[0]] / max(1, vast.get(data[0]) or _startduur(per_dag[data[0]]))
+        for i in range(1, len(data)):
+            vorige = data[i - 1]
+            if vorige in vast:
+                meting, w = gram[vorige] / vast[vorige], LEER_GEWICHT
+            else:
+                meting = gram[vorige] / max(1, (data[i] - vorige).days)
+                w = LEER_GEWICHT_UITSCHIETER if (meting > 2 * verbruik or meting < verbruik / 2) else LEER_GEWICHT
+            verbruik = (1 - w) * verbruik + w * meting
+
+        # 2. duur per aankoop en doorschuivende voorraad
+        eind_vorige: Optional[date] = None
+        for d in data:
+            dagen = vast.get(d) or int(max(1, min(round(gram[d] / verbruik), mx)))
+            start = d
+            if eind_vorige and eind_vorige > d:
+                # hooguit één eigen duur (en max 60 dagen) doorschuiven, zodat een verkeerde schatting niet blijft oplopen
+                start = min(eind_vorige, d + timedelta(days=min(MAX_DOORSCHUIVEN, dagen)))
+            eind_vorige = start + timedelta(days=dagen)
             for r in per_dag[d]:
                 if r.get("dagen_vast"):
                     continue
-                uitkomst[r["id"]] = {"dagen": intervallen[i], "bron": "gemeten" if d not in vast else "eigen",
-                                     "uitleg": f"gemeten: na {_dag_tekst(intervallen[i])} kocht je weer {naam}"
-                                     if d not in vast else "jouw duur voor deze aankoop"}
-        laatste = data[-1]
-        dagen = int(max(1, min(round(gram[laatste] / per_dag_gram), mx))) if per_dag_gram > 0 else 7
-        # voorraad: was de vorige aankoop (door jou vastgezet) nog niet op, dan begint deze pas daarna
-        vorige_eind = data[-2] + timedelta(days=intervallen[-1])
-        start = max(laatste, vorige_eind) if data[-2] in vast else laatste
-        for r in per_dag[laatste]:
-            if r.get("dagen_vast"):
-                continue
-            uitleg = (f"geleerd uit {len(data)} aankopen van {naam}: je gebruikt ongeveer {round(per_dag_gram)} g per dag")
-            if start > laatste:
-                uitleg += f"; begint op {start.strftime('%d-%m')}, als de vorige op is"
-            uitkomst[r["id"]] = {"dagen": dagen, "bron": "geleerd", "uitleg": uitleg,
-                                 "start": start.isoformat() if start > laatste else None}
+                uitleg = (f"geleerd uit {len(data)} aankopen van {naam}: je gebruikt ongeveer "
+                          f"{round(verbruik)} g per dag")
+                if d in vast:
+                    uitleg = "jouw duur voor deze aankoop"
+                if start > d:
+                    uitleg += f"; begint op {start.strftime('%d-%m')}, als de vorige op is"
+                uitkomst[r["id"]] = {"dagen": dagen, "bron": "eigen" if d in vast else "geleerd", "uitleg": uitleg,
+                                     "start": start.isoformat() if start > d else None}
+            if d in vast:
+                # vastgezette regels: alleen hun begindatum kan doorschuiven
+                for r in per_dag[d]:
+                    if r.get("dagen_vast") and start > d:
+                        uitkomst[r["id"]] = {"dagen": dagen, "bron": "eigen",
+                                             "uitleg": f"door jou vastgezet; begint op {start.strftime('%d-%m')}, als de vorige op is",
+                                             "start": start.isoformat()}
     return uitkomst
 
 

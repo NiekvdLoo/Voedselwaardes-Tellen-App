@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.25
+- Hoe lang iets meegaat is nu een lopend gemiddelde van je verbruik per productgroep, in plaats van "precies tot de volgende aankoop". Startwaarde is jouw duur of de standaard; elke nieuwe aankoop telt voor 30 % mee, een uitschieter (meer dan 2x anders, bijv. alvast gekocht) voor 15 %.
+- Voorraad schuift vanzelf door: koop je iets terwijl de vorige nog niet op is (volgens het gemiddelde), dan begint de nieuwe pas als de vorige op is (hooguit één eigen duur later).
+- Een door jou vastgezette duur gaat nog steeds voor.
+
 ## 0.5.24
 - "Gaat mee (dagen)" aanpassen werkt weer: wat jij invult wordt vastgezet en gaat voor op de gemeten duur (bijv. als je alvast nieuwe eieren kocht terwijl de oude nog niet op waren).
 - Voorraad: begint een nieuwe aankoop terwijl de vorige (door jou vastgezette) nog niet op is, dan telt de nieuwe pas mee vanaf de dag dat de vorige op is. Het verbruik per dag wordt dan met jouw duur berekend.
