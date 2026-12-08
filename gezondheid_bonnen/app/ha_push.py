@@ -83,7 +83,7 @@ def push_naar_ha() -> bool:
                     continue
                 if r.get("status") == "gok":
                     aantal_nakijken += 1
-                start = _parse_datum(r["datum"])
+                start = _parse_datum(r.get("_start") or r["datum"])
                 if not start:
                     continue
                 dagen = duren.get(r["id"], 7)

@@ -99,6 +99,9 @@ def init_db() -> None:
             conn.execute("ALTER TABLE regels ADD COLUMN reden TEXT NOT NULL DEFAULT ''")
         if "hand_toegevoegd" not in r_cols:
             conn.execute("ALTER TABLE regels ADD COLUMN hand_toegevoegd INTEGER NOT NULL DEFAULT 0")
+        if "dagen_vast" not in r_cols:
+            # 0.5.24: door Niek zelf vastgezette duur; gaat voor op de gemeten duur
+            conn.execute("ALTER TABLE regels ADD COLUMN dagen_vast INTEGER NOT NULL DEFAULT 0")
 
         conn.execute(
             "INSERT OR IGNORE INTO instellingen (sleutel, waarde) VALUES ('standaard_deel_pct', '50')"

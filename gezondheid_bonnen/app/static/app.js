@@ -597,6 +597,7 @@
         deel_pct: Number($("f_d").value),
         // alleen als je de duur echt verandert, anders blijft het een standaard of geleerde waarde
         dagen: Number($("f_dur").value) && Number($("f_dur").value) !== r.effectieve_dagen ? Number($("f_dur").value) : (r.dagen ?? null),
+        dagen_vast: !!Number($("f_dur").value) && Number($("f_dur").value) !== r.effectieve_dagen,
         voor_volgende_keer: $("f_leer").checked,
       };
       document.querySelectorAll("[data-k]").forEach((i) => { body[i.dataset.k] = Number(i.value) || 0; });

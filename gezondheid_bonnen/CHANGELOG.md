@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.24
+- "Gaat mee (dagen)" aanpassen werkt weer: wat jij invult wordt vastgezet en gaat voor op de gemeten duur (bijv. als je alvast nieuwe eieren kocht terwijl de oude nog niet op waren).
+- Voorraad: begint een nieuwe aankoop terwijl de vorige (door jou vastgezette) nog niet op is, dan telt de nieuwe pas mee vanaf de dag dat de vorige op is. Het verbruik per dag wordt dan met jouw duur berekend.
+
 ## 0.5.23
 - Brievenbus: `regels_aanpassen` kan `dagen` zetten, en `bon_gecontroleerd` kan `winkel` en `datum` rechtzetten. Zo kan een cadeau zonder kassabon (bijv. xanthaangom van Sinterklaas) als aankoop langzaam meetellen.
 

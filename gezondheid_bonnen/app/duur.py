@@ -131,18 +131,31 @@ def geleerde_duren(rijen: List[Dict[str, Any]], vanaf: Optional[date] = None) ->
         naam = str(items[0][1].get("productgroep")).strip()
         mx = LEREN_MAX_VERS if any(r.get("categorie") in VERSE_MAX for _, r in items) else LEREN_MAX_HOUDBAAR
         gram = {d: sum(float(r.get("gewicht_g") or 0) for r in per_dag[d]) for d in data}
-        intervallen = [max(1, min((data[i + 1] - data[i]).days, mx)) for i in range(len(data) - 1)]
+        vast = {d: max(int(r.get("dagen") or 0) for r in per_dag[d] if r.get("dagen_vast"))
+                for d in data if any(r.get("dagen_vast") and r.get("dagen") for r in per_dag[d])}
+        # een aankoop die je zelf vastzette (bijv. alvast gekocht) telt met jouw duur, niet tot de volgende aankoop
+        intervallen = [vast.get(data[i]) or max(1, min((data[i + 1] - data[i]).days, mx)) for i in range(len(data) - 1)]
         per_dag_gram = sum(gram[d] for d in data[:-1]) / sum(intervallen)
         for i, d in enumerate(data[:-1]):
             for r in per_dag[d]:
-                uitkomst[r["id"]] = {"dagen": intervallen[i], "bron": "gemeten",
-                                     "uitleg": f"gemeten: na {_dag_tekst(intervallen[i])} kocht je weer {naam}"}
+                if r.get("dagen_vast"):
+                    continue
+                uitkomst[r["id"]] = {"dagen": intervallen[i], "bron": "gemeten" if d not in vast else "eigen",
+                                     "uitleg": f"gemeten: na {_dag_tekst(intervallen[i])} kocht je weer {naam}"
+                                     if d not in vast else "jouw duur voor deze aankoop"}
         laatste = data[-1]
         dagen = int(max(1, min(round(gram[laatste] / per_dag_gram), mx))) if per_dag_gram > 0 else 7
+        # voorraad: was de vorige aankoop (door jou vastgezet) nog niet op, dan begint deze pas daarna
+        vorige_eind = data[-2] + timedelta(days=intervallen[-1])
+        start = max(laatste, vorige_eind) if data[-2] in vast else laatste
         for r in per_dag[laatste]:
-            uitkomst[r["id"]] = {"dagen": dagen, "bron": "geleerd",
-                                 "uitleg": f"geleerd uit {len(data)} aankopen van {naam}: je gebruikt ongeveer "
-                                           f"{round(per_dag_gram)} g per dag"}
+            if r.get("dagen_vast"):
+                continue
+            uitleg = (f"geleerd uit {len(data)} aankopen van {naam}: je gebruikt ongeveer {round(per_dag_gram)} g per dag")
+            if start > laatste:
+                uitleg += f"; begint op {start.strftime('%d-%m')}, als de vorige op is"
+            uitkomst[r["id"]] = {"dagen": dagen, "bron": "geleerd", "uitleg": uitleg,
+                                 "start": start.isoformat() if start > laatste else None}
     return uitkomst
 
 
@@ -164,6 +177,8 @@ def dagen_uitleg(rijen: List[Dict[str, Any]]) -> Dict[int, Dict[str, Any]]:
             uit[rid] = {"bron": g["bron"], "uitleg": tekst}
         elif r.get("hand_toegevoegd"):
             uit[rid] = {"bron": "maaltijd", "uitleg": ""}
+        elif r.get("dagen") and r.get("dagen_vast"):
+            uit[rid] = {"bron": "eigen", "uitleg": "door jou vastgezet; gaat voor op de gemeten duur"}
         elif r.get("dagen"):
             uit[rid] = {"bron": "eigen", "uitleg": "jouw schatting; wordt gemeten zodra je deze productgroep opnieuw koopt"
                         if meetbaar else "jouw schatting"}
@@ -218,7 +233,10 @@ def _laad_regels_met_bon() -> Tuple[List[Dict[str, Any]], Dict[int, int], float]
                 """
             ).fetchall()
         ]
-    duren = effectieve_dagen_map(rijen)
+    geleerd = geleerde_duren(rijen)
+    duren = effectieve_dagen_map(rijen, geleerd)
+    for r in rijen:
+        r["_start"] = (geleerd.get(r["id"]) or {}).get("start")
     return rijen, duren, standaard_deel
 
 
@@ -238,7 +256,7 @@ def _inname_voor_dag(
     for r in rijen:
         if r["uit"]:
             continue
-        start = _parse_datum(r["datum"])
+        start = _parse_datum(r.get("_start") or r["datum"])
         if not start:
             continue
         dagen = duren.get(r["id"], 7)
@@ -281,7 +299,7 @@ def dag_detail(dag: date) -> Dict[str, Any]:
     for r in rijen:
         if r["uit"]:
             continue
-        start = _parse_datum(r["datum"])
+        start = _parse_datum(r.get("_start") or r["datum"])
         dagen = duren.get(r["id"], 7)
         if not start or dagen <= 0 or not (start <= dag < start + timedelta(days=dagen)):
             continue

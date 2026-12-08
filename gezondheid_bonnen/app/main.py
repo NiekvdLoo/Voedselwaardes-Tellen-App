@@ -27,7 +27,7 @@ log = logging.getLogger("bonnen")
 # eigen informatieregels (brievenbus, geheugen) ook in de app-log, naast die van uvicorn
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-VERSIE = "0.5.23"
+VERSIE = "0.5.24"
 app = FastAPI(title="Voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
@@ -146,6 +146,7 @@ class RegelPatch(BaseModel):
     zout: Optional[float] = None
     deel_pct: Optional[float] = None
     dagen: Optional[int] = None
+    dagen_vast: Optional[bool] = None
     ean: Optional[str] = None
     artikelcode: Optional[str] = None
     uit: Optional[bool] = None
@@ -490,6 +491,7 @@ def api_patch_regel(regel_id: int, body: RegelPatch) -> Dict[str, Any]:
     r = dict(row)
     data = body.model_dump(exclude_unset=True)
     leer = bool(data.pop("voor_volgende_keer", True))
+    vastzetten = bool(data.pop("dagen_vast", False)) and bool(data.get("dagen"))
 
     def _anders(k: str, v: Any) -> bool:
         oud = r.get(k)
@@ -499,7 +501,7 @@ def api_patch_regel(regel_id: int, body: RegelPatch) -> Dict[str, Any]:
 
     # alleen wat echt veranderd is telt: het paneel stuurt altijd alle velden mee, en alleen het
     # percentage aanpassen mag de voedingswaarden niet als "door jou aangepast" markeren
-    data = {k: v for k, v in data.items() if _anders(k, v)}
+    data = {k: v for k, v in data.items() if _anders(k, v) or (k == "dagen" and vastzetten)}
     if not data:
         return {"ok": True, "status": r["status"], "product_id": r.get("product_id")}
     velden = {k: data.get(k, r.get(k)) for k in (
@@ -519,6 +521,8 @@ def api_patch_regel(regel_id: int, body: RegelPatch) -> Dict[str, Any]:
     else:
         status_sql = ""
         nieuwe_status = r["status"]
+    if vastzetten:
+        status_sql += ", dagen_vast = 1"  # jouw duur gaat voor op de gemeten duur (bijv. alvast gekocht)
     pid = r.get("product_id")
     if not alleen_verdeling:
         pid = geheugen.leer_van_regel(r, velden, leer_gewicht=leer) or pid
