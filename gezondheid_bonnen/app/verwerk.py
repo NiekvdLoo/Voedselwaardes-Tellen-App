@@ -1112,6 +1112,87 @@ def probeer_zonder_llm(tekst: str, winkel: str, totaal: Optional[float]) -> Opti
     return regels
 
 
+DEEL_MAX_REGELS = 18     # artikelregels per vraag aan het taalmodel
+DEEL_VANAF_REGELS = 24   # pas vanaf zoveel artikelregels in delen (korte bonnen gaan in één keer)
+DEEL_PROMPT_EXTRA = (
+    "\n\nLET OP: dit is deel {i} van {n} van een lange bon. Haal alleen de artikelregels uit DIT deel. "
+    "De som van deze regels hoeft NIET gelijk te zijn aan het totaal; verzin geen regels om op het totaal uit te komen. "
+    "Zet winkel, datum of totaal alleen als ze in dit deel staan, anders leeg/null."
+)
+
+
+def _is_artikelregel(lijn: str) -> bool:
+    return len(re.findall(r"[A-Za-z]", lijn)) >= 3 and bool(re.search(r"-?\d{1,4}[.,]\d{2}\s*[A-Z€]?\s*$", lijn))
+
+
+def _is_aantalregel(lijn: str) -> bool:
+    """"2 x 3,19" zonder productnaam: hoort bij het artikel ernaast, dus nooit op de grens knippen."""
+    return bool(AANTAL_REGEL.search(lijn)) and len(re.findall(r"[A-Za-z]", lijn)) < 3
+
+
+def _verdeel_bontekst(tekst: str, max_regels: int = DEEL_MAX_REGELS, vanaf: int = DEEL_VANAF_REGELS) -> List[str]:
+    """Knip een lange bontekst in stukken van ~max_regels artikelregels, nooit naast een aantalregel."""
+    lijnen = tekst.splitlines()
+    if sum(1 for l in lijnen if _is_artikelregel(l)) < vanaf:
+        return [tekst]
+    delen: List[List[str]] = [[]]
+    teller = 0
+    for i, lijn in enumerate(lijnen):
+        vorige = lijnen[i - 1] if i > 0 else ""
+        if (teller >= max_regels and _is_artikelregel(lijn)
+                and not _is_aantalregel(lijn) and not _is_aantalregel(vorige)):
+            delen.append([])
+            teller = 0
+        delen[-1].append(lijn)
+        if _is_artikelregel(lijn):
+            teller += 1
+    # een staartje van een paar regels (meestal totaal/betaling) bij het vorige deel houden
+    if len(delen) > 1 and sum(1 for l in delen[-1] if _is_artikelregel(l)) < 4:
+        delen[-2].extend(delen.pop())
+    return ["\n".join(d) for d in delen if any(x.strip() for x in d)]
+
+
+def _tekstmodel_bon(schone_tekst: str) -> Tuple[Dict[str, Any], str]:
+    """Bontekst -> JSON via het taalmodel. Lange bonnen in delen, zodat één vraag nooit de time-out raakt.
+
+    Lukt een deel niet (bijv. time-out), dan gaan de andere delen gewoon door en krijgt de bon "nakijken"
+    met de reden erbij. Alleen als geen enkel deel lukt, volgt de fout.
+    """
+    delen = _verdeel_bontekst(schone_tekst)
+    if len(delen) == 1:
+        return _ollama_chat(PROMPT + "\n\nBON:\n" + schone_tekst, model=TEKST_MODEL, ctx=8192, keep_alive=0), ""
+    n = len(delen)
+    samen: Dict[str, Any] = {"winkel": "", "datum": "", "totaal": None, "regels": []}
+    mislukt: List[int] = []
+    laatste_fout: Optional[Exception] = None
+    for i, deel in enumerate(delen, 1):
+        try:
+            uit = _ollama_chat(
+                PROMPT + DEEL_PROMPT_EXTRA.format(i=i, n=n) + "\n\nBON (deel %d van %d):\n" % (i, n) + deel,
+                model=TEKST_MODEL, ctx=8192, keep_alive="2m" if i < n else 0,
+            )
+        except Exception as e:  # noqa: BLE001 - één deel mag de hele bon niet laten vallen
+            log.warning("bon deel %d/%d mislukt: %s", i, n, e)
+            mislukt.append(i)
+            laatste_fout = e
+            continue
+        if not samen["winkel"] and uit.get("winkel"):
+            samen["winkel"] = uit.get("winkel")
+        if not samen["datum"] and uit.get("datum"):
+            samen["datum"] = uit.get("datum")
+        if uit.get("totaal") is not None:
+            samen["totaal"] = uit.get("totaal")  # het totaal staat onderaan: laatste waarde wint
+        samen["regels"].extend(g for g in (uit.get("regels") or []) if isinstance(g, dict))
+    if len(mislukt) == n:
+        ontlaad([TEKST_MODEL])
+        raise RuntimeError(f"lokale AI: alle {n} delen mislukt ({laatste_fout})")
+    if mislukt:
+        ontlaad([TEKST_MODEL])
+    reden = ("deel " + ", ".join(map(str, mislukt)) + f" van {n} niet gelukt, regels missen") if mislukt else ""
+    log.info("lange bon in %d delen verwerkt, mislukt: %s", n, mislukt or "geen")
+    return samen, reden
+
+
 def _verwerk_bon(bon_id: int) -> None:
     t0 = time.time()
     with get_conn() as conn:
@@ -1138,7 +1219,7 @@ def _verwerk_bon(bon_id: int) -> None:
         _sla_bonregels_op(bon_id, winkel_meta, datum_meta, totaal_meta, 0, snel, hand_regels, t0,
                           extra_json=json.dumps({"zonder_taalmodel": True}))
         return
-    uitkomst = _ollama_chat(PROMPT + "\n\nBON:\n" + schone_tekst, model=TEKST_MODEL, ctx=8192, keep_alive=0)
+    uitkomst, deel_reden = _tekstmodel_bon(schone_tekst)
 
     winkel = winkel_meta or _detecteer_winkel(str(uitkomst.get("winkel") or ""), schone_tekst)
     datum = datum_meta or _detecteer_datum(str(uitkomst.get("datum") or ""), schone_tekst)
@@ -1146,8 +1227,9 @@ def _verwerk_bon(bon_id: int) -> None:
 
     regels_raw = [g for g in (uitkomst.get("regels") or []) if isinstance(g, dict)]
     som_alle = sum((_getal(g.get("bedrag")) or 0.0) for g in regels_raw)
-    nakijken = 1 if (not winkel or not datum or totaal is None or abs(som_alle - totaal) > 0.05) else 0
-    _sla_bonregels_op(bon_id, winkel, datum, totaal, nakijken, regels_raw, hand_regels, t0)
+    nakijken = 1 if (deel_reden or not winkel or not datum or totaal is None or abs(som_alle - totaal) > 0.05) else 0
+    _sla_bonregels_op(bon_id, winkel, datum, totaal, nakijken, regels_raw, hand_regels, t0,
+                      extra_json=json.dumps({"delen_mislukt": deel_reden}) if deel_reden else "")
 
 
 def _verwerk_bonfoto(bon_id: int) -> None:
@@ -1225,13 +1307,14 @@ def _verwerk_bonfoto(bon_id: int) -> None:
     if fallback_ocr_blokken:
         regels_tekst = (regels_tekst + "\n" + "\n".join(fallback_ocr_blokken)).strip()
     schone_tekst = filter_betaalregels(regels_tekst) if regels_tekst else herstel_prijzen(filter_betaalregels(ruw_ocr))
-    mem_info = json.dumps({"vrij_voor_visie_mb": vrij_voor, "vrij_na_visie_mb": vrij_na, "stroken": strook_stats})
+    mem_info_d: Dict[str, Any] = {"vrij_voor_visie_mb": vrij_voor, "vrij_na_visie_mb": vrij_na, "stroken": strook_stats}
+    mem_info = json.dumps(mem_info_d)
     if datum_meta and not twee_bonnen and not fallback_ocr_blokken:
         snel = probeer_zonder_llm(schone_tekst, winkel_meta, totaal_meta)
         if snel is not None:
             _sla_bonregels_op(bon_id, winkel_meta, datum_meta, totaal_meta, 0, snel, hand_regels, t0, extra_json=mem_info)
             return
-    uitkomst = _ollama_chat(PROMPT + "\n\nBON:\n" + schone_tekst, model=TEKST_MODEL, ctx=8192, keep_alive=0)
+    uitkomst, deel_reden = _tekstmodel_bon(schone_tekst)
 
     winkel = winkel_meta or _detecteer_winkel(str(visie_winkel or uitkomst.get("winkel") or ""), ruw_ocr)
     datum = datum_meta or _detecteer_datum(str(uitkomst.get("datum") or ""), ruw_ocr)
@@ -1243,8 +1326,11 @@ def _verwerk_bonfoto(bon_id: int) -> None:
 
     regels_raw = [g for g in (uitkomst.get("regels") or []) if isinstance(g, dict)]
     som_alle = sum((_getal(g.get("bedrag")) or 0.0) for g in regels_raw)
-    nakijken = 1 if (twee_bonnen or datum_geschat or not winkel or not datum or totaal is None or abs(som_alle - totaal) > 0.05) else 0
+    nakijken = 1 if (deel_reden or twee_bonnen or datum_geschat or not winkel or not datum or totaal is None or abs(som_alle - totaal) > 0.05) else 0
     extra_reden = "mogelijk 2 bonnen op 1 foto" if twee_bonnen else ("datum geschat" if datum_geschat else "")
+    if deel_reden:
+        mem_info_d["delen_mislukt"] = deel_reden
+        mem_info = json.dumps(mem_info_d)
     _sla_bonregels_op(bon_id, winkel, datum, totaal, nakijken, regels_raw, hand_regels, t0, extra_reden=extra_reden, extra_json=mem_info)
 
 

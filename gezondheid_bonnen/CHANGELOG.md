@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.26
+- Lange bonnen lopen niet meer vast op "timed out". Vanaf 24 artikelregels vraagt de app de lokale AI in delen van ongeveer 18 regels, in plaats van alles in één keer (dat duurde op de NUC langer dan de time-out van 15 minuten). Er wordt nooit geknipt naast een regel als "2 x 3,19".
+- Lukt één deel toch niet, dan worden de andere delen gewoon opgeslagen; de bon krijgt "nakijken" en "mist € X", zodat de wekelijkse controle de ontbrekende regels kan aanvullen. Alleen als geen enkel deel lukt, blijft de foutmelding staan.
+- Korte bonnen gaan zoals voorheen in één keer.
+
 ## 0.5.25
 - Hoe lang iets meegaat is nu een lopend gemiddelde van je verbruik per productgroep, in plaats van "precies tot de volgende aankoop". Startwaarde is jouw duur of de standaard; elke nieuwe aankoop telt voor 30 % mee, een uitschieter (meer dan 2x anders, bijv. alvast gekocht) voor 15 %.
 - Voorraad schuift vanzelf door: koop je iets terwijl de vorige nog niet op is (volgens het gemiddelde), dan begint de nieuwe pas als de vorige op is (hooguit één eigen duur later).
