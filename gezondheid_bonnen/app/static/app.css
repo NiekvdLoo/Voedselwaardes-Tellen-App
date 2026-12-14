@@ -333,3 +333,12 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .zoek:focus-v
 .sp-rij input[data-spg] { width: 100%; text-align: right; }
 .sp-rij .x { display: block; width: 40px; height: 40px; }
 @media (max-width: 420px) { .sp-rij { grid-template-columns: minmax(0, 1fr) 58px 12px 40px; } .sp-rij .tag { grid-column: 1 / -1; grid-row: 2; margin-top: -4px; } }
+
+/* Vaak gegeten (snel toevoegen op de telefoon) */
+.vaak-kop { margin-top: 12px; }
+.vaak { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 4px; }
+.vaak .chip { min-height: 44px; }
+.vaak .chip .sub { font-weight: 400; margin-left: 4px; }
+.mklaar { margin: 12px 0 4px; padding: 14px 16px; border-radius: 12px; background: var(--acc-vlak); color: var(--acc-ink); }
+.mklaar b { display: block; font-size: 16px; }
+.mklaar .rij { margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; }

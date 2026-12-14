@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.28
+- Snel toevoegen op de telefoon: in "Wat heb je gegeten?" staat bovenaan **Vaak gegeten**, wat je de laatste 60 dagen het vaakst zelf toevoegde. Eén tik voegt het meteen toe voor vandaag, met dezelfde onderdelen en grammen als de vorige keer. Geen AI en geen wachten.
+- Daarna kun je kiezen voor "Half gegeten" of "Ongedaan maken".
+- Op de telefoon gaat het toetsenbord niet meer vanzelf open, zodat de knoppen in beeld blijven.
+- Nieuwe API: `GET api/vaak_gegeten`, `POST api/maaltijd/{id}/nog_eens`, `POST api/maaltijd/{id}/portie`.
+- Versienummer achter app.js/app.css bijgewerkt (stond nog op 0.5.26), zodat de telefoon de nieuwe versie laadt.
+
 ## 0.5.26
 - Lange bonnen lopen niet meer vast op "timed out". Vanaf 24 artikelregels vraagt de app de lokale AI in delen van ongeveer 18 regels, in plaats van alles in één keer (dat duurde op de NUC langer dan de time-out van 15 minuten). Er wordt nooit geknipt naast een regel als "2 x 3,19".
 - Lukt één deel toch niet, dan worden de andere delen gewoon opgeslagen; de bon krijgt "nakijken" en "mist € X", zodat de wekelijkse controle de ontbrekende regels kan aanvullen. Alleen als geen enkel deel lukt, blijft de foutmelding staan.

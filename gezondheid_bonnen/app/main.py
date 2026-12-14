@@ -27,7 +27,7 @@ log = logging.getLogger("bonnen")
 # eigen informatieregels (brievenbus, geheugen) ook in de app-log, naast die van uvicorn
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-VERSIE = "0.5.26"
+VERSIE = "0.5.28"
 app = FastAPI(title="Voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
@@ -352,6 +352,106 @@ async def api_post_maaltijd(
     voeg_toe_aan_wachtrij(bon_id)
     trigger_push()
     return {"id": bon_id, "status": "wachtrij"}
+
+
+def _maaltijd_tekst(extra_json: str) -> str:
+    try:
+        return str((json.loads(extra_json or "{}") or {}).get("tekst") or "").strip()
+    except Exception:
+        return ""
+
+
+@app.get("/api/vaak_gegeten")
+def api_vaak_gegeten(dagen: int = Query(60, ge=7, le=365), max_n: int = Query(12, ge=1, le=30)) -> Dict[str, Any]:
+    """Wat je de laatste tijd het vaakst zelf toevoegde, met de laatste keer als voorbeeld (gram en portie)."""
+    vanaf = (date.today() - timedelta(days=dagen)).isoformat()
+    groepen: Dict[str, Dict[str, Any]] = {}
+    with get_conn() as conn:
+        bonnen = conn.execute(
+            "SELECT id, datum, extra_json FROM bonnen WHERE soort = 'maaltijd' AND status = 'klaar' AND datum >= ? "
+            "ORDER BY datum, id",
+            (vanaf,),
+        ).fetchall()
+        for b in bonnen:
+            tekst = _maaltijd_tekst(b["extra_json"])
+            sleutel = geheugen.norm_naam(tekst)
+            if not sleutel:
+                continue
+            g = groepen.setdefault(sleutel, {"keer": 0})
+            g.update({"keer": g["keer"] + 1, "naam": tekst, "bon_id": b["id"], "laatst": b["datum"]})
+        for g in groepen.values():
+            r = conn.execute(
+                "SELECT COALESCE(SUM(gewicht_g / 100.0 * kcal), 0) AS kcal FROM regels WHERE bon_id = ? AND uit = 0",
+                (g["bon_id"],),
+            ).fetchone()
+            g["kcal"] = round(r["kcal"] or 0)  # hele portie: "nog eens" telt altijd alles, half kan daarna
+            g["naam"] = g["naam"][:1].upper() + g["naam"][1:]
+    lijst = sorted((g for g in groepen.values() if g["kcal"] > 0), key=lambda g: (g["keer"], g["laatst"]), reverse=True)
+    return {"items": lijst[:max_n]}
+
+
+@app.post("/api/maaltijd/{bon_id}/nog_eens")
+def api_maaltijd_nog_eens(bon_id: int) -> Dict[str, Any]:
+    """Eén tik: dezelfde maaltijd nog eens, vandaag, met dezelfde onderdelen en grammen. Geen AI nodig."""
+    vandaag = date.today().isoformat()
+    with get_conn() as conn:
+        bron = conn.execute("SELECT * FROM bonnen WHERE id = ? AND soort = 'maaltijd' AND status = 'klaar'",
+                            (bon_id,)).fetchone()
+        if not bron:
+            raise HTTPException(status_code=404, detail="Maaltijd niet gevonden")
+        regels = [dict(r) for r in conn.execute("SELECT * FROM regels WHERE bon_id = ? AND uit = 0", (bon_id,)).fetchall()]
+        if not regels:
+            raise HTTPException(status_code=400, detail="Deze maaltijd heeft geen onderdelen")
+        tekst = _maaltijd_tekst(bron["extra_json"])
+        extra = json.dumps({"tekst": tekst, "portie": 100.0, "fotos": [], "kopie_van": bon_id})
+        cur = conn.execute(
+            "INSERT INTO bonnen (winkel, datum, bron, soort, status, totaal, extra_json) "
+            "VALUES (?, ?, 'zelf toegevoegd', 'maaltijd', 'klaar', 0, ?)",
+            (bron["winkel"] or "Uit eten / snack", vandaag, extra),
+        )
+        nieuw_id = cur.lastrowid
+        weg = {"id", "bon_id", "foto_pad"}
+        for r in regels:
+            r["deel_pct"] = 100.0
+            kol = [k for k in r if k not in weg]
+            conn.execute(
+                f"INSERT INTO regels (bon_id, foto_pad, {', '.join(kol)}) VALUES (?, '', {', '.join('?' for _ in kol)})",
+                (nieuw_id, *[r[k] for k in kol]),
+            )
+    for r in regels:
+        if r.get("product_id"):
+            geheugen.registreer_gegeten(int(r["product_id"]), vandaag)
+    trigger_push()
+    return {"id": nieuw_id, **_maaltijd_samenvatting(nieuw_id)}
+
+
+class PortiePost(BaseModel):
+    portie: float
+
+
+@app.post("/api/maaltijd/{bon_id}/portie")
+def api_maaltijd_portie(bon_id: int, body: PortiePost) -> Dict[str, Any]:
+    """Hele maaltijd op een andere portie zetten (bijv. 50 = half gegeten)."""
+    portie = max(1.0, min(400.0, float(body.portie)))
+    with get_conn() as conn:
+        b = conn.execute("SELECT id FROM bonnen WHERE id = ? AND soort = 'maaltijd'", (bon_id,)).fetchone()
+        if not b:
+            raise HTTPException(status_code=404, detail="Maaltijd niet gevonden")
+        conn.execute("UPDATE regels SET deel_pct = ? WHERE bon_id = ?", (portie, bon_id))
+    trigger_push()
+    return {"id": bon_id, **_maaltijd_samenvatting(bon_id)}
+
+
+def _maaltijd_samenvatting(bon_id: int) -> Dict[str, Any]:
+    with get_conn() as conn:
+        r = conn.execute(
+            "SELECT COALESCE(SUM(gewicht_g), 0) AS gram, "
+            "COALESCE(SUM(gewicht_g / 100.0 * kcal * COALESCE(deel_pct, 100) / 100.0), 0) AS kcal, "
+            "COALESCE(SUM(gewicht_g / 100.0 * eiwit * COALESCE(deel_pct, 100) / 100.0), 0) AS eiwit "
+            "FROM regels WHERE bon_id = ? AND uit = 0",
+            (bon_id,),
+        ).fetchone()
+    return {"gram": round(r["gram"]), "kcal": round(r["kcal"]), "eiwit": round(r["eiwit"])}
 
 
 @app.post("/api/maaltijd/splits")

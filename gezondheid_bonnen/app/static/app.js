@@ -369,7 +369,32 @@
     toonSplits(null);
     document.querySelectorAll("[data-por]").forEach((c) => c.setAttribute("aria-pressed", String(Number(c.dataset.por) === 100)));
     $("dlg").classList.add("on");
-    setTimeout(() => $("mt").focus(), 50);
+    if ($("mklaar")) $("mklaar").hidden = true;
+    $("mx").textContent = "Annuleren";
+    laadVaak();
+    // op de telefoon niet meteen het toetsenbord openen: dan blijven de "vaak gegeten"-knoppen in beeld
+    if (!window.matchMedia("(max-width: 600px)").matches) setTimeout(() => $("mt").focus(), 50);
+  }
+
+  async function laadVaak() {
+    if (!$("mvaak")) return;
+    try {
+      const r = await api("api/vaak_gegeten");
+      const items = r.items || [];
+      $("mvaak").hidden = !items.length;
+      $("mvaakL").innerHTML = items.map((v) => `<button class="chip" data-vg="${v.bon_id}">${esc(v.naam)}<span class="sub">${nf(v.kcal)} kcal</span></button>`).join("");
+    } catch (e) { $("mvaak").hidden = true; }
+  }
+
+  function toonToegevoegd(naam, r) {
+    const el = $("mklaar");
+    el.dataset.id = r.id;
+    el.dataset.naam = naam;
+    el.innerHTML = `<b>Toegevoegd: ${esc(naam)}</b><div>${nf(r.gram)} g · ±${nf(r.kcal)} kcal · eiwit ${nf(r.eiwit)} g</div>
+      <div class="rij"><button class="btn sec2 klein" data-vhalf="${r.id}">Half gegeten</button><button class="btn sec2 klein" data-vweg="${r.id}">Ongedaan maken</button></div>`;
+    el.hidden = false;
+    $("mok").textContent = "Verwerken";
+    $("mx").textContent = "Klaar";
   }
 
   // stap 2 van een getypte maaltijd: losse onderdelen nakijken voordat er iets wordt opgeslagen
@@ -469,6 +494,39 @@
       return;
     }
     if (t.id === "nieuwB" || t.id === "snB") { openBon(); return; }
+    const vg = t.closest("[data-vg]");
+    if (vg) {
+      vg.disabled = true;
+      try {
+        const naam = vg.firstChild.textContent;
+        const r = await api(`api/maaltijd/${Number(vg.dataset.vg)}/nog_eens`, { method: "POST" });
+        toonToegevoegd(naam, r);
+        laadAlles();
+      } catch (e) { toast(e.message); }
+      vg.disabled = false;
+      return;
+    }
+    if (t.dataset.vhalf) {
+      try {
+        const r = await api(`api/maaltijd/${Number(t.dataset.vhalf)}/portie`, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ portie: 50 }),
+        });
+        toonToegevoegd($("mklaar").dataset.naam + " (half)", r);
+        $("mklaar").querySelector("[data-vhalf]").remove();
+        laadAlles();
+      } catch (e) { toast(e.message); }
+      return;
+    }
+    if (t.dataset.vweg) {
+      try {
+        await api(`api/bon/${Number(t.dataset.vweg)}`, { method: "DELETE" });
+        $("mklaar").hidden = true;
+        $("mx").textContent = "Annuleren";
+        toast("Ongedaan gemaakt");
+        laadAlles();
+      } catch (e) { toast(e.message); }
+      return;
+    }
     if (t.id === "mx" || t.id === "dlg") { $("dlg").classList.remove("on"); return; }
     if (t.id === "bx" || t.id === "dlgBon") { $("dlgBon").classList.remove("on"); return; }
     if (t.id === "bKies") { $("bonUpload").click(); return; }
