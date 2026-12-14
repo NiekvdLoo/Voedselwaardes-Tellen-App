@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.27
+- Nieuwe sensor `sensor.voeding_voorraad_kcal`: hoeveel kcal van jouw deel van de aankopen nog in huis is (na vandaag). Zelfde rekenwijze als de inname: wat over de duur is uitgesmeerd en nog niet "gegeten", plus doorgeschoven voorraad die nog moet beginnen.
+- Attributen: resterend per macro (kcal, eiwit, kh, vet, vezel), `dagen_genoeg` (voorraad gedeeld door je gemiddelde inname van 14 dagen), `op_datum`, en de 15 grootste producten met dagen over en kcal. Geen prijzen of bonnummers.
+- `state_class: measurement`, zodat Home Assistant er een trend van bijhoudt: blijft de voorraad stijgen, dan staan de duren te lang.
+
 ## 0.5.26
 - Lange bonnen lopen niet meer vast op "timed out". Vanaf 24 artikelregels vraagt de app de lokale AI in delen van ongeveer 18 regels, in plaats van alles in één keer (dat duurde op de NUC langer dan de time-out van 15 minuten). Er wordt nooit geknipt naast een regel als "2 x 3,19".
 - Lukt één deel toch niet, dan worden de andere delen gewoon opgeslagen; de bon krijgt "nakijken" en "mist € X", zodat de wekelijkse controle de ontbrekende regels kan aanvullen. Alleen als geen enkel deel lukt, blijft de foutmelding staan.
