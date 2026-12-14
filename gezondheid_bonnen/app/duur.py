@@ -303,6 +303,54 @@ def _inname_voor_dag(
     return {k: round(v, 1) for k, v in som.items()}
 
 
+VOORRAAD_MACROS = ("kcal", "eiwit", "kh", "vet", "vezel")
+
+
+def voorraad(
+    vandaag: date,
+    rijen: List[Dict[str, Any]],
+    duren: Dict[int, int],
+    standaard_deel: float,
+) -> Dict[str, Any]:
+    """Wat er van jouw deel van de aankopen na vandaag nog over is.
+
+    Zelfde uitsmeerlogica als _inname_voor_dag: een aankoop wordt gelijk
+    verdeeld over zijn duur vanaf _start (of de bondatum). Vandaag telt als
+    gegeten. Doorgeschoven voorraad (start na vandaag) telt volledig mee.
+    Met de hand toegevoegde regels zijn al gegeten en tellen niet mee.
+    """
+    som = {k: 0.0 for k in VOORRAAD_MACROS}
+    producten: List[Dict[str, Any]] = []
+    for r in rijen:
+        if r["uit"] or r.get("hand_toegevoegd"):
+            continue
+        gekocht = _parse_datum(r["datum"])
+        if not gekocht or gekocht > vandaag:
+            continue
+        start = _parse_datum(r.get("_start") or r["datum"]) or gekocht
+        dagen = duren.get(r["id"], 7)
+        if dagen <= 0:
+            continue
+        gegeten = min(max((vandaag - start).days + 1, 0), dagen)
+        over = dagen - gegeten
+        if over <= 0:
+            continue
+        deel = effectief_deel(r, standaard_deel) / 100.0
+        factor = (r["gewicht_g"] / 100.0) * deel * over / dagen
+        for k in som:
+            som[k] += (r.get(k) or 0.0) * factor
+        producten.append({
+            "naam": r.get("naam") or "",
+            "dagen_over": over,
+            "kcal": round((r.get("kcal") or 0.0) * factor),
+        })
+    producten.sort(key=lambda p: p["kcal"], reverse=True)
+    return {
+        "resterend": {k: round(v, 1) for k, v in som.items()},
+        "producten": producten,
+    }
+
+
 def weekoverzicht(van: date) -> Dict[str, Any]:
     rijen, duren, standaard_deel = _laad_regels_met_bon()
     dagen_lijst = []

@@ -8,7 +8,7 @@ import urllib.request
 from datetime import date, datetime, timedelta
 from typing import Optional, Any, Dict, List
 
-from .duur import _inname_voor_dag, _laad_regels_met_bon, _parse_datum
+from .duur import VOORRAAD_MACROS, _inname_voor_dag, _laad_regels_met_bon, _parse_datum, voorraad
 
 log = logging.getLogger("ha_push")
 
@@ -97,6 +97,14 @@ def push_naar_ha() -> bool:
                 per_dag.append({"datum": d.isoformat(), **vals})
 
             gem_7d = round(sum(d["kcal"] for d in per_dag[-7:]) / 7.0, 1)
+
+            vr = voorraad(vandaag, rijen, duren, standaard_deel)
+            rest = vr["resterend"]
+            gem_14d = {k: sum(d[k] for d in per_dag[-14:]) / 14.0 for k in VOORRAAD_MACROS}
+            dagen_genoeg = {
+                k: (round(rest[k] / gem_14d[k], 1) if gem_14d[k] > 0 else None)
+                for k in VOORRAAD_MACROS
+            }
             bijgewerkt = datetime.now().astimezone().isoformat(timespec="seconds")
 
             sensoren = [
@@ -189,6 +197,27 @@ def push_naar_ha() -> bool:
                         "friendly_name": "Voeding kcal gem. 7 dagen",
                         "icon": "mdi:food-apple",
                         "per_dag": per_dag,
+                        "bijgewerkt": bijgewerkt,
+                    },
+                ),
+                (
+                    "sensor.voeding_voorraad_kcal",
+                    round(rest["kcal"]),
+                    {
+                        "unit_of_measurement": "kcal",
+                        "state_class": "measurement",
+                        "friendly_name": "Voeding voorraad in huis",
+                        "icon": "mdi:fridge-outline",
+                        "resterend": rest,
+                        "dagen_genoeg": dagen_genoeg,
+                        "gem_inname_14d": {k: round(v, 1) for k, v in gem_14d.items()},
+                        "op_datum": (
+                            (vandaag + timedelta(days=round(dagen_genoeg["kcal"]))).isoformat()
+                            if dagen_genoeg["kcal"] is not None
+                            else None
+                        ),
+                        "aantal_producten": len(vr["producten"]),
+                        "producten": vr["producten"][:15],
                         "bijgewerkt": bijgewerkt,
                     },
                 ),
