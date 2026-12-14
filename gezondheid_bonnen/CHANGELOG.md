@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.28
+- Snel toevoegen op de telefoon: in "Wat heb je gegeten?" staat bovenaan **Vaak gegeten**, wat je de laatste 60 dagen het vaakst zelf toevoegde. Eén tik voegt het meteen toe voor vandaag, met dezelfde onderdelen en grammen als de vorige keer. Geen AI en geen wachten.
+- Daarna kun je kiezen voor "Half gegeten" of "Ongedaan maken".
+- Op de telefoon gaat het toetsenbord niet meer vanzelf open, zodat de knoppen in beeld blijven.
+- Nieuwe API: `GET api/vaak_gegeten`, `POST api/maaltijd/{id}/nog_eens`, `POST api/maaltijd/{id}/portie`.
+- Versienummer achter app.js/app.css bijgewerkt (stond nog op 0.5.26), zodat de telefoon de nieuwe versie laadt.
+
 ## 0.5.27
 - Nieuwe sensor `sensor.voeding_voorraad_kcal`: hoeveel kcal van jouw deel van de aankopen nog in huis is (na vandaag). Zelfde rekenwijze als de inname: wat over de duur is uitgesmeerd en nog niet "gegeten", plus doorgeschoven voorraad die nog moet beginnen.
 - Attributen: resterend per macro (kcal, eiwit, kh, vet, vezel), `dagen_genoeg` (voorraad gedeeld door je gemiddelde inname van 14 dagen), `op_datum`, en de 15 grootste producten met dagen over en kcal. Geen prijzen of bonnummers.
