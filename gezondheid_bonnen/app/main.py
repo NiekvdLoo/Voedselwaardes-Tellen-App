@@ -19,7 +19,7 @@ from . import geheugen
 from .db import FOTOS_DIR, UPLOADS_DIR, get_conn, get_instelling, init_db, set_instelling
 from .duur import dag_detail, dagen_uitleg, effectief_deel, effectieve_dagen_map, weekoverzicht
 from .ha_push import lees_state, start_ha_push_loop, trigger_push
-from . import brievenbus, verwerk
+from . import brievenbus, verwerk, voorraadvragen
 from .verwerk import get_status, splits_maaltijdtekst, start_worker, voeg_toe_aan_wachtrij
 from .voeding import zoek_off
 
@@ -33,7 +33,7 @@ STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
 ALLE_IPS = os.environ.get("BONNEN_ALLE_IPS", "") == "1"  # alleen voor lokaal testen
 DEEL_MAX_MB = 25
-DEEL_PADEN = ("/deel", "/deel/status", "/deel/bevestig")
+DEEL_PADEN = ("/deel", "/deel/status", "/deel/bevestig", "/deel/vragen", "/deel/antwoord")
 NACHTMODUS_ENTITY = os.environ.get("BONNEN_NACHTMODUS", "input_boolean.dashboard_nachtmodus")
 
 
@@ -165,6 +165,31 @@ def deel_bevestig(request: Request, regel_id: int = Query(...), sleutel: str = Q
     uit = api_bevestig_product(regel_id, BevestigProduct(klopt=True))
     p = uit.get("product") or {}
     return Response(json.dumps({"ok": bool(p), "product": p.get("naam", "")}), media_type="application/json")
+
+
+@app.get("/deel/vragen")
+def deel_vragen(request: Request, sleutel: str = Query(default="")) -> Response:
+    """Voorraadvragen voor JARVIS ("Is X op?"), met frequentielimiet. Elke vraag komt maar één keer mee."""
+    if not _deel_sleutel_ok(request, sleutel):
+        return PlainTextResponse("Onjuiste deel-sleutel", status_code=401)
+    vragen = voorraadvragen.nieuwe_vragen(date.today())
+    return Response(json.dumps({"vragen": vragen}), media_type="application/json")
+
+
+@app.post("/deel/antwoord")
+def deel_antwoord(
+    request: Request, regel_id: int = Query(...), op: bool = Query(...), sleutel: str = Query(default="")
+) -> Response:
+    """Antwoord op een voorraadvraag. De duur wordt vastgezet, zodat het leren van verbruik er rekening mee houdt."""
+    if not _deel_sleutel_ok(request, sleutel):
+        return PlainTextResponse("Onjuiste deel-sleutel", status_code=401)
+    rijen, _, _ = voorraadvragen._laad_regels_met_bon()
+    r = next((x for x in rijen if x["id"] == regel_id), None)
+    if not r:
+        return PlainTextResponse("Regel niet gevonden", status_code=404)
+    dagen = voorraadvragen.antwoord_dagen(r, op, date.today())
+    api_patch_regel(regel_id, RegelPatch(dagen=dagen, dagen_vast=True))
+    return Response(json.dumps({"ok": True, "dagen": dagen}), media_type="application/json")
 
 
 @app.get("/api/deel_info")

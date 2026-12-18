@@ -3,6 +3,7 @@
 ## 0.5.29
 - Voor de Home-Hub-app op de telefoon: `/deel` geeft nu in de header `X-Bon-Ids` de nummers van de ontvangen bonnen terug. De tekst van het antwoord blijft hetzelfde, dus HTTP Shortcuts blijft werken.
 - Nieuw op poort 8100: `GET /deel/status?ids=12,13` (met dezelfde deel-sleutel). Geeft per gedeelde bon de status (wachtrij, bezig, klaar, fout), winkel, datum, totaal kcal en eiwit, twijfelachtige regels (regelnummer, naam op de bon, herkend product) en de 3 grootste producten. Alleen bonnen die via `/deel` binnenkwamen; geen prijzen.
+- Nieuw op poort 8100: `GET /deel/vragen` geeft voorraadvragen voor JARVIS ("Is X op?") voor producten waarvan de duur net is afgelopen. Hoogstens 2 per dag, per product hoogstens één keer per 3 dagen, grootste producten eerst. `POST /deel/antwoord?regel_id=…&op=true|false` zet de duur vast: op = tot vandaag, nog niet = 3 dagen extra. Zo leert de app het verbruik beter.
 - Nieuw op poort 8100: `POST /deel/bevestig?regel_id=…` bevestigt een twijfelregel ("Klopt") vanuit de app. Alleen voor regels van gedeelde bonnen.
 
 ## 0.5.28
