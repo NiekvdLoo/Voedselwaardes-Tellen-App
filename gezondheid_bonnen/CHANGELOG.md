@@ -2,7 +2,8 @@
 
 ## 0.5.29
 - Voor de Home-Hub-app op de telefoon: `/deel` geeft nu in de header `X-Bon-Ids` de nummers van de ontvangen bonnen terug. De tekst van het antwoord blijft hetzelfde, dus HTTP Shortcuts blijft werken.
-- Nieuw op poort 8100: `GET /deel/status?ids=12,13` (met dezelfde deel-sleutel). Geeft per gedeelde bon de status (wachtrij, bezig, klaar, fout), winkel, datum, totaal kcal en eiwit, twijfelachtige regels en de 3 grootste producten. Alleen bonnen die via `/deel` binnenkwamen; geen prijzen.
+- Nieuw op poort 8100: `GET /deel/status?ids=12,13` (met dezelfde deel-sleutel). Geeft per gedeelde bon de status (wachtrij, bezig, klaar, fout), winkel, datum, totaal kcal en eiwit, twijfelachtige regels (regelnummer, naam op de bon, herkend product) en de 3 grootste producten. Alleen bonnen die via `/deel` binnenkwamen; geen prijzen.
+- Nieuw op poort 8100: `POST /deel/bevestig?regel_id=…` bevestigt een twijfelregel ("Klopt") vanuit de app. Alleen voor regels van gedeelde bonnen.
 
 ## 0.5.28
 - Snel toevoegen op de telefoon: in "Wat heb je gegeten?" staat bovenaan **Vaak gegeten**, wat je de laatste 60 dagen het vaakst zelf toevoegde. Eén tik voegt het meteen toe voor vandaag, met dezelfde onderdelen en grammen als de vorige keer. Geen AI en geen wachten.

@@ -33,7 +33,7 @@ STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
 ALLE_IPS = os.environ.get("BONNEN_ALLE_IPS", "") == "1"  # alleen voor lokaal testen
 DEEL_MAX_MB = 25
-DEEL_PADEN = ("/deel", "/deel/status")
+DEEL_PADEN = ("/deel", "/deel/status", "/deel/bevestig")
 NACHTMODUS_ENTITY = os.environ.get("BONNEN_NACHTMODUS", "input_boolean.dashboard_nachtmodus")
 
 
@@ -127,7 +127,7 @@ def deel_status(request: Request, ids: str = Query(default=""), sleutel: str = Q
                 continue
             # kcal en eiwit staan per 100 g; de hele regel is dat maal gewicht_g / 100
             regels = conn.execute(
-                "SELECT naam, status, kcal * gewicht_g / 100.0 AS kcal_regel, eiwit * gewicht_g / 100.0 AS eiwit_regel "
+                "SELECT id, naam, bonnaam, status, kcal * gewicht_g / 100.0 AS kcal_regel, eiwit * gewicht_g / 100.0 AS eiwit_regel "
                 "FROM regels WHERE bon_id = ? ORDER BY kcal_regel DESC", (bon_id,)
             ).fetchall()
             uit.append({
@@ -137,12 +137,34 @@ def deel_status(request: Request, ids: str = Query(default=""), sleutel: str = Q
                 "datum": b["datum"],
                 "fout": b["fout"] if b["status"] == "fout" else "",
                 "aantal_regels": len(regels),
-                "twijfel": [r["naam"] for r in regels if r["status"] == "gok"][:5],
+                # twijfel: voor de vraag "Op je bon stond X. Is dat Y?" in de app
+                "twijfel": [
+                    {"regel_id": r["id"], "bonnaam": r["bonnaam"] or r["naam"], "product": r["naam"]}
+                    for r in regels if r["status"] == "gok"
+                ][:5],
                 "kcal": round(sum(r["kcal_regel"] or 0 for r in regels)),
                 "eiwit": round(sum(r["eiwit_regel"] or 0 for r in regels)),
                 "top": [{"naam": r["naam"], "kcal": round(r["kcal_regel"] or 0)} for r in regels[:3]],
             })
     return Response(json.dumps({"bonnen": uit}), media_type="application/json")
+
+
+@app.post("/deel/bevestig")
+def deel_bevestig(request: Request, regel_id: int = Query(...), sleutel: str = Query(default="")) -> Response:
+    """Twijfelregel bevestigen vanaf de telefoon ("Klopt"). Alleen voor regels van gedeelde bonnen.
+    Een ander product kiezen gaat in de Voeding-app zelf."""
+    if not _deel_sleutel_ok(request, sleutel):
+        return PlainTextResponse("Onjuiste deel-sleutel", status_code=401)
+    with get_conn() as conn:
+        ok = conn.execute(
+            "SELECT 1 FROM regels r JOIN bonnen b ON b.id = r.bon_id "
+            "WHERE r.id = ? AND b.bron = 'gedeeld vanaf telefoon'", (regel_id,)
+        ).fetchone()
+    if not ok:
+        return PlainTextResponse("Regel niet gevonden", status_code=404)
+    uit = api_bevestig_product(regel_id, BevestigProduct(klopt=True))
+    p = uit.get("product") or {}
+    return Response(json.dumps({"ok": bool(p), "product": p.get("naam", "")}), media_type="application/json")
 
 
 @app.get("/api/deel_info")
