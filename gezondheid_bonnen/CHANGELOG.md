@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.30
+- Eten vanuit de Home-Hub-app: `POST /deel/maaltijd` op poort 8100 (met deel-sleutel). Tekst, foto's (soort Eten, Etiket of Barcode), in de app gescande barcodes (`eans`) en de portie in procenten (100 = alles), net als "Wat heb je gegeten?".
+- Gescande barcodes gaan door dezelfde Open Food Facts-route als een foto van een barcode.
+- `/deel/status` en `/deel/bevestig` werken ook voor deze maaltijden, zodat JARVIS kan navragen wat onduidelijk is.
+
 ## 0.5.29
 - Voor de Home-Hub-app op de telefoon: `/deel` geeft nu in de header `X-Bon-Ids` de nummers van de ontvangen bonnen terug. De tekst van het antwoord blijft hetzelfde, dus HTTP Shortcuts blijft werken.
 - Nieuw op poort 8100: `GET /deel/status?ids=12,13` (met dezelfde deel-sleutel). Geeft per gedeelde bon de status (wachtrij, bezig, klaar, fout), winkel, datum, totaal kcal en eiwit, twijfelachtige regels (regelnummer, naam op de bon, herkend product) en de 3 grootste producten. Alleen bonnen die via `/deel` binnenkwamen; geen prijzen.

@@ -1536,23 +1536,30 @@ def _verwerk_maaltijd(bon_id: int) -> None:
         mem_stats["onderdelen"] = extra["onderdelen"]
 
     # 1. Barcode en etiket (gaan vóór schatting)
+    def barcode_toevoegen(ean: str) -> None:
+        hit = haal_off_barcode(ean)
+        if not hit:
+            return
+        p = geheugen.zoek_bonnaam_fuzzy("", "", ean=ean)
+        if p:
+            v = p[0]
+        else:
+            m = dict(hit["macro"])
+            cat = _schat_categorie(hit["naam"])
+            basis = geheugen.maak_basis(geheugen.basisnaam_van(hit["naam"]), cat, m, "ai_nuc")
+            v = geheugen.maak_variant(basis["id"], hit["naam"], "", "", hit["gewicht_g"], m, "barcode", ean=ean)
+        voeg_toe(v, v["naam"], float(v.get("portie_g") or hit["gewicht_g"]), "barcode", "ok", "", ean, "barcode")
+
+    for ean in (extra.get("eans") or []):  # in de Home-Hub-app gescand
+        barcode_toevoegen(str(ean))
     for f in fotos:
         soort, pad = f.get("soort", ""), f.get("pad", "")
         if not pad or not os.path.isfile(pad):
             continue
         if soort == "Barcode":
             ean = decodeer_barcode(pad)
-            hit = haal_off_barcode(ean) if ean else None
-            if hit:
-                p = geheugen.zoek_bonnaam_fuzzy("", "", ean=ean)
-                if p:
-                    v = p[0]
-                else:
-                    m = dict(hit["macro"])
-                    cat = _schat_categorie(hit["naam"])
-                    basis = geheugen.maak_basis(geheugen.basisnaam_van(hit["naam"]), cat, m, "ai_nuc")
-                    v = geheugen.maak_variant(basis["id"], hit["naam"], "", "", hit["gewicht_g"], m, "barcode", ean=ean)
-                voeg_toe(v, v["naam"], float(v.get("portie_g") or hit["gewicht_g"]), "barcode", "ok", "", ean, "barcode")
+            if ean:
+                barcode_toevoegen(ean)
         elif soort == "Etiket":
             tab = parse_etiket_tekst(ocr(pad, psm="6"))
             if tab:
