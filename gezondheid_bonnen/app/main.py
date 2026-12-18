@@ -27,13 +27,15 @@ log = logging.getLogger("bonnen")
 # eigen informatieregels (brievenbus, geheugen) ook in de app-log, naast die van uvicorn
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-VERSIE = "0.5.29"
+VERSIE = "0.5.30"
 app = FastAPI(title="Voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
 ALLE_IPS = os.environ.get("BONNEN_ALLE_IPS", "") == "1"  # alleen voor lokaal testen
 DEEL_MAX_MB = 25
-DEEL_PADEN = ("/deel", "/deel/status", "/deel/bevestig", "/deel/vragen", "/deel/antwoord")
+DEEL_PADEN = ("/deel", "/deel/status", "/deel/bevestig", "/deel/vragen", "/deel/antwoord", "/deel/maaltijd")
+# bonnen en maaltijden die de telefoon mag volgen en bevestigen
+DEEL_BRONNEN = ("gedeeld vanaf telefoon", "via Home-Hub")
 NACHTMODUS_ENTITY = os.environ.get("BONNEN_NACHTMODUS", "input_boolean.dashboard_nachtmodus")
 
 
@@ -119,8 +121,8 @@ def deel_status(request: Request, ids: str = Query(default=""), sleutel: str = Q
     with get_conn() as conn:
         for bon_id in bon_ids:
             b = conn.execute(
-                "SELECT id, status, winkel, datum, fout FROM bonnen WHERE id = ? AND bron = 'gedeeld vanaf telefoon'",
-                (bon_id,),
+                "SELECT id, status, winkel, datum, fout FROM bonnen WHERE id = ? AND bron IN (?, ?)",
+                (bon_id, *DEEL_BRONNEN),
             ).fetchone()
             if not b:
                 uit.append({"id": bon_id, "status": "onbekend"})
@@ -158,13 +160,40 @@ def deel_bevestig(request: Request, regel_id: int = Query(...), sleutel: str = Q
     with get_conn() as conn:
         ok = conn.execute(
             "SELECT 1 FROM regels r JOIN bonnen b ON b.id = r.bon_id "
-            "WHERE r.id = ? AND b.bron = 'gedeeld vanaf telefoon'", (regel_id,)
+            "WHERE r.id = ? AND b.bron IN (?, ?)", (regel_id, *DEEL_BRONNEN)
         ).fetchone()
     if not ok:
         return PlainTextResponse("Regel niet gevonden", status_code=404)
     uit = api_bevestig_product(regel_id, BevestigProduct(klopt=True))
     p = uit.get("product") or {}
     return Response(json.dumps({"ok": bool(p), "product": p.get("naam", "")}), media_type="application/json")
+
+
+@app.post("/deel/maaltijd")
+async def deel_maaltijd(
+    request: Request,
+    sleutel: str = Query(default=""),
+    tekst: str = Form(""),
+    portie: float = Form(100.0),
+    soorten: str = Form("[]"),
+    eans: str = Form(""),
+    fotos: List[UploadFile] = File(default=[]),
+) -> Response:
+    """Wat je gegeten hebt, vanuit de Home-Hub-app: tekst, foto's (Eten/Etiket/Barcode), gescande barcodes
+    en de portie in procenten (100 = alles). Daarna volgen met /deel/status."""
+    if not _deel_sleutel_ok(request, sleutel):
+        return PlainTextResponse("Onjuiste deel-sleutel", status_code=401)
+    try:
+        soorten_lijst = [str(x) for x in json.loads(soorten or "[]")][:6]
+    except Exception:
+        soorten_lijst = []
+    ean_lijst = [e.strip() for e in eans.split(",") if e.strip().isdigit()][:10]
+    portie = max(5.0, min(400.0, portie))
+    try:
+        uit = await _maak_maaltijd(tekst[:500], portie, soorten_lijst, fotos[:6], [], ean_lijst, "via Home-Hub")
+    except HTTPException as e:
+        return PlainTextResponse(str(e.detail), status_code=e.status_code)
+    return Response(json.dumps(uit), media_type="application/json")
 
 
 @app.get("/deel/vragen")
@@ -417,13 +446,21 @@ async def api_post_maaltijd(
         ond = [o for o in (json.loads(onderdelen) if onderdelen else []) if isinstance(o, dict)][:30]
     except Exception:
         ond = []
-    if not tekst.strip() and not fotos:
-        raise HTTPException(status_code=400, detail="Typ een omschrijving of voeg minstens één foto toe")
-    os.makedirs(FOTOS_DIR, exist_ok=True)
     try:
         soorten_lijst = json.loads(soorten) if soorten else []
     except Exception:
         soorten_lijst = []
+    return await _maak_maaltijd(tekst, portie, soorten_lijst, fotos, ond, [], "zelf toegevoegd")
+
+
+async def _maak_maaltijd(
+    tekst: str, portie: float, soorten_lijst: List[str], fotos: List[UploadFile],
+    ond: List[Dict[str, Any]], eans: List[str], bron: str,
+) -> Dict[str, Any]:
+    """Maaltijd of snack aanmaken en in de wachtrij zetten (Voeding-app zelf en Home-Hub-app)."""
+    if not tekst.strip() and not fotos and not eans:
+        raise HTTPException(status_code=400, detail="Typ een omschrijving of voeg minstens één foto toe")
+    os.makedirs(FOTOS_DIR, exist_ok=True)
 
     opgeslagen_fotos = []
     for idx, bestand in enumerate(fotos):
@@ -435,14 +472,17 @@ async def api_post_maaltijd(
         opgeslagen_fotos.append({"soort": f_soort, "pad": doel})
 
     nu_datum = datetime.now().strftime("%Y-%m-%d")
-    extra_json = json.dumps({"tekst": tekst.strip(), "portie": portie, "fotos": opgeslagen_fotos, "onderdelen": ond})
+    extra = {"tekst": tekst.strip(), "portie": portie, "fotos": opgeslagen_fotos, "onderdelen": ond}
+    if eans:
+        extra["eans"] = eans  # in de app gescande barcodes
+    extra_json = json.dumps(extra)
     with get_conn() as conn:
         cur = conn.execute(
             """
             INSERT INTO bonnen (winkel, datum, bron, soort, status, totaal, extra_json)
-            VALUES ('Uit eten / snack', ?, 'zelf toegevoegd', 'maaltijd', 'wachtrij', 0, ?)
+            VALUES ('Uit eten / snack', ?, ?, 'maaltijd', 'wachtrij', 0, ?)
             """,
-            (nu_datum, extra_json),
+            (nu_datum, bron, extra_json),
         )
         bon_id = cur.lastrowid
     voeg_toe_aan_wachtrij(bon_id)
