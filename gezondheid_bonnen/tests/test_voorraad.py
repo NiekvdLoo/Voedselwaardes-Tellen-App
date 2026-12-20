@@ -11,8 +11,10 @@ def _d(n: int) -> str:
 
 
 def _melk_die_vandaag_op_zou_zijn() -> int:
-    """Melk van 7 dagen geleden met een duur van 7 dagen: verwachte einddatum vandaag."""
-    return maak_regel(maak_bon(_d(-7)), "Halfvolle melk", dagen=7)
+    """Aankoop van 7 dagen geleden met een duur van 7 dagen: verwachte einddatum vandaag.
+    Sinds 0.5.32 wordt alleen gevraagd bij hoge kcal-impact (>= 1.000 kcal voor jouw deel), dus een kilo kaas
+    (3.500 kcal, 50 % = 1.750) in plaats van een liter melk (600 kcal)."""
+    return maak_regel(maak_bon(_d(-7)), "Jong belegen kaas", dagen=7, kcal=350, categorie="Beleg")
 
 
 # b) ---------------------------------------------------------------------------------------------------------
@@ -143,11 +145,11 @@ def test_een_snelle_verpakking_zet_de_volgende_aankoop_niet_vast(client, kop):
     assert duren[volgende] >= 5, duren[volgende]
 
 
-def test_kandidaten_kiezen_dichtst_bij_einddatum_en_vaak_gekocht():
+def test_kandidaten_kiezen_dichtst_bij_einddatum():
     vandaag = date.today()
-    ver = maak_regel(maak_bon(_d(-10)), "Kaas", dagen=8, categorie="Beleg")       # einde 2 dagen geleden
-    dichtbij = maak_regel(maak_bon(_d(-7)), "Yoghurt", dagen=7)                     # einde vandaag
-    buiten = maak_regel(maak_bon(_d(-20)), "Rijst", dagen=10, categorie="Droog")   # einde 10 dagen geleden
+    ver = maak_regel(maak_bon(_d(-10)), "Kaas", dagen=8, kcal=350, categorie="Beleg")            # einde 2 dagen geleden
+    dichtbij = maak_regel(maak_bon(_d(-7)), "Pindakaas", dagen=7, kcal=600, categorie="Beleg")   # einde vandaag
+    buiten = maak_regel(maak_bon(_d(-20)), "Rijst", dagen=10, kcal=350, categorie="Droog")      # einde 10 dagen geleden
     rijen, duren, _ = duur._laad_regels_met_bon()
     ids = [v["regel_id"] for v in voorraadvragen.kandidaten(vandaag, rijen, duren)]
     assert ids == [dichtbij, ver]
