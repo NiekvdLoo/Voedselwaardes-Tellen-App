@@ -2,6 +2,7 @@
 import os
 import sqlite3
 import time
+from typing import Optional
 
 DB_PAD = os.environ.get("BONNEN_DB", "/data/bonnen.db")
 UPLOADS_DIR = os.environ.get("BONNEN_UPLOADS", "/data/uploads")
@@ -86,6 +87,15 @@ def init_db() -> None:
                 sleutel TEXT PRIMARY KEY,
                 waarde TEXT NOT NULL
             );
+
+            -- 0.5.31: X-Verzoek-Id van de Home-Hub-app; een herhaald verzoek krijgt hetzelfde antwoord
+            CREATE TABLE IF NOT EXISTS verzoeken (
+                verzoek_id TEXT NOT NULL,
+                soort TEXT NOT NULL,
+                antwoord TEXT NOT NULL,
+                tijd TEXT NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (verzoek_id, soort)
+            );
             """
         )
         b_cols = {r["name"] for r in conn.execute("PRAGMA table_info(bonnen)").fetchall()}
@@ -132,6 +142,31 @@ def set_instelling(sleutel: str, waarde: str) -> None:
 
 BEWAAR_DAGEN = 30
 FOTOS_DIR = os.path.join(os.path.dirname(UPLOADS_DIR) or ".", "fotos")
+
+
+VERZOEK_BEWAAR_UREN = 24
+
+
+def verzoek_antwoord(verzoek_id: str, soort: str) -> Optional[str]:
+    """Opgeslagen antwoord voor een eerder verzoek met dit X-Verzoek-Id (jonger dan 24 uur), anders None."""
+    if not verzoek_id:
+        return None
+    with get_conn() as conn:
+        conn.execute("DELETE FROM verzoeken WHERE tijd < datetime('now', ?)", (f"-{VERZOEK_BEWAAR_UREN} hours",))
+        r = conn.execute(
+            "SELECT antwoord FROM verzoeken WHERE verzoek_id = ? AND soort = ?", (verzoek_id, soort)
+        ).fetchone()
+    return r["antwoord"] if r else None
+
+
+def bewaar_verzoek(verzoek_id: str, soort: str, antwoord: str) -> None:
+    if not verzoek_id:
+        return
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO verzoeken (verzoek_id, soort, antwoord) VALUES (?, ?, ?)",
+            (verzoek_id, soort, antwoord),
+        )
 
 
 def ruim_uploads_op() -> None:

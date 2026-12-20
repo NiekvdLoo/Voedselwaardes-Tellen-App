@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.31
+- Voor de Home-Hub-app: `POST /deel` en `POST /deel/maaltijd` ondersteunen de header `X-Verzoek-Id`. Komt hetzelfde verzoek binnen 24 uur nog eens binnen (bijv. omdat de telefoon het antwoord niet kreeg), dan krijg je hetzelfde bon- of maaltijdnummer terug en komt er geen dubbele bon. Zonder header (HTTP Shortcuts) werkt alles zoals altijd.
+- Nieuw op poort 8100: `GET /deel/dag_analyse` (met deel-sleutel). Eén kleine analyse per dag: een korte samenvatting (kcal en eiwit van vandaag en gisteren tegenover je weekgemiddelde, wat bijna op is) en hoogstens 2 voorraadvragen met de reden erbij. Dezelfde dag opnieuw opvragen geeft dezelfde analyse; beantwoorde vragen vallen weg. Analyses ouder dan 7 dagen worden opgeruimd.
+- `POST /deel/antwoord` kent nu `status=op|nog_niet|overslaan` (de oude `op=true|false` werkt nog):
+  - **op**: alleen deze aankoop krijgt zijn werkelijke duur;
+  - **nog niet**: deze aankoop wordt 4 dagen niet gevraagd. De duur wordt niet meer vastgezet (dat was een fout: één keer "nog niet" maakte de volgende aankoop te lang);
+  - **sla over**: deze aankoop wordt nooit meer gevraagd.
+- Voorraadvragen gaan nu over producten waarvan de verwachte einddatum tussen 3 dagen geleden en morgen ligt: eerst wat het dichtst bij de einddatum zit, dan wat je vaker koopt, dan verse producten.
+- Leren van verbruik: een vastgezette duur die meer dan 2x afwijkt telt nog maar voor 15 % mee (was 30 %), net als andere uitschieters. Eén snelle of trage verpakking bepaalt zo niet meer de volgende aankoop.
+- Tests (pytest) en een GitHub-workflow die ze bij elke PR draait.
+
 ## 0.5.30
 - Eten vanuit de Home-Hub-app: `POST /deel/maaltijd` op poort 8100 (met deel-sleutel). Tekst, foto's (soort Eten, Etiket of Barcode), in de app gescande barcodes (`eans`) en de portie in procenten (100 = alles), net als "Wat heb je gegeten?".
 - Gescande barcodes gaan door dezelfde Open Food Facts-route als een foto van een barcode.

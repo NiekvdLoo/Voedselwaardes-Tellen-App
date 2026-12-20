@@ -119,7 +119,8 @@ def geleerde_duren(rijen: List[Dict[str, Any]], vanaf: Optional[date] = None) ->
     Per productgroep (vanaf de startdatum, alleen boodschappen, niet 'niet voor mij'):
     - startwaarde: gram / duur van de eerste aankoop (jouw duur of de standaard);
     - elke volgende aankoop is een meetpunt (gram van de vorige aankoop / dagen ertussen) dat voor 30 % meetelt,
-      of 15 % als het meer dan 2x afwijkt (bijv. alvast gekocht); een door jou vastgezette duur telt als meetpunt;
+      of 15 % als het meer dan 2x afwijkt (bijv. alvast gekocht); een door jou vastgezette duur telt als meetpunt
+      (sinds 0.5.31 ook met 15 % als hij meer dan 2x afwijkt);
     - elke aankoop gaat mee: gram / huidig verbruik per dag; jouw vastgezette duur gaat altijd voor;
     - voorraad: is de vorige aankoop nog niet op, dan begint de volgende pas als die op is.
     Meerdere producten van één groep op dezelfde dag tellen als één voorraad. Pas vanaf 2 aankoopdagen.
@@ -155,10 +156,13 @@ def geleerde_duren(rijen: List[Dict[str, Any]], vanaf: Optional[date] = None) ->
         for i in range(1, len(data)):
             vorige = data[i - 1]
             if vorige in vast:
-                meting, w = gram[vorige] / vast[vorige], LEER_GEWICHT
+                # jouw duur (of "op" vanuit Home-Hub) is een echt meetpunt voor die ene aankoop
+                meting = gram[vorige] / vast[vorige]
             else:
                 meting = gram[vorige] / max(1, (data[i] - vorige).days)
-                w = LEER_GEWICHT_UITSCHIETER if (meting > 2 * verbruik or meting < verbruik / 2) else LEER_GEWICHT
+            # 0.5.31: ook een vastgezette duur telt als uitschieter maar half mee, zodat één snelle of trage
+            # verpakking niet meteen de verwachte duur van de volgende aankoop bepaalt
+            w = LEER_GEWICHT_UITSCHIETER if (meting > 2 * verbruik or meting < verbruik / 2) else LEER_GEWICHT
             verbruik = (1 - w) * verbruik + w * meting
 
         # 2. duur per aankoop en doorschuivende voorraad

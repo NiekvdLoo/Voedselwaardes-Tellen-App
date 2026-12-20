@@ -16,10 +16,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import geheugen
-from .db import FOTOS_DIR, UPLOADS_DIR, get_conn, get_instelling, init_db, set_instelling
+from .db import (
+    FOTOS_DIR, UPLOADS_DIR, bewaar_verzoek, get_conn, get_instelling, init_db, set_instelling, verzoek_antwoord,
+)
 from .duur import dag_detail, dagen_uitleg, effectief_deel, effectieve_dagen_map, weekoverzicht
 from .ha_push import lees_state, start_ha_push_loop, trigger_push
-from . import brievenbus, verwerk, voorraadvragen
+from . import brievenbus, dag_analyse, verwerk, voorraadvragen
 from .verwerk import get_status, splits_maaltijdtekst, start_worker, voeg_toe_aan_wachtrij
 from .voeding import zoek_off
 
@@ -27,13 +29,15 @@ log = logging.getLogger("bonnen")
 # eigen informatieregels (brievenbus, geheugen) ook in de app-log, naast die van uvicorn
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-VERSIE = "0.5.30"
+VERSIE = "0.5.31"
 app = FastAPI(title="Voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
 ALLE_IPS = os.environ.get("BONNEN_ALLE_IPS", "") == "1"  # alleen voor lokaal testen
 DEEL_MAX_MB = 25
-DEEL_PADEN = ("/deel", "/deel/status", "/deel/bevestig", "/deel/vragen", "/deel/antwoord", "/deel/maaltijd")
+DEEL_PADEN = (
+    "/deel", "/deel/status", "/deel/bevestig", "/deel/vragen", "/deel/antwoord", "/deel/maaltijd", "/deel/dag_analyse",
+)
 # bonnen en maaltijden die de telefoon mag volgen en bevestigen
 DEEL_BRONNEN = ("gedeeld vanaf telefoon", "via Home-Hub")
 NACHTMODUS_ENTITY = os.environ.get("BONNEN_NACHTMODUS", "input_boolean.dashboard_nachtmodus")
@@ -62,6 +66,12 @@ async def deel(request: Request, sleutel: str = Query(default=""), soort: str = 
     """Bon delen vanaf de telefoon (bijv. HTTP Shortcuts via het deelmenu). Sleutel in header of ?sleutel=."""
     if not _deel_sleutel_ok(request, sleutel):
         return PlainTextResponse("Onjuiste deel-sleutel", status_code=401)
+    verzoek_id = _verzoek_id(request)
+    eerder = verzoek_antwoord(verzoek_id, "deel")
+    if eerder is not None:
+        # dezelfde upload nog eens (bijv. de telefoon kreeg het antwoord niet): geen tweede bon
+        e = json.loads(eerder)
+        return PlainTextResponse(e["tekst"], headers={"X-Bon-Ids": e["bon_ids"]})
     form = await request.form()
     bestanden = [v for _, v in form.multi_items() if hasattr(v, "filename") and hasattr(v, "read")]
     if not bestanden:
@@ -95,11 +105,16 @@ async def deel(request: Request, sleutel: str = Query(default=""), soort: str = 
         voeg_toe_aan_wachtrij(bon_id)
         bon_ids.append(bon_id)
     trigger_push()
+    tekst = f"Bon ontvangen ({len(bon_ids)}), wordt verwerkt"
+    ids = ",".join(str(i) for i in bon_ids)
+    bewaar_verzoek(verzoek_id, "deel", json.dumps({"tekst": tekst, "bon_ids": ids}))
     # X-Bon-Ids: zodat de Home-Hub-app via /deel/status kan volgen wanneer de bon klaar is
-    return PlainTextResponse(
-        f"Bon ontvangen ({len(bon_ids)}), wordt verwerkt",
-        headers={"X-Bon-Ids": ",".join(str(i) for i in bon_ids)},
-    )
+    return PlainTextResponse(tekst, headers={"X-Bon-Ids": ids})
+
+
+def _verzoek_id(request: Request) -> str:
+    """X-Verzoek-Id van de Home-Hub-app. Leeg = geen idempotency (HTTP Shortcuts en oudere versies)."""
+    return (request.headers.get("x-verzoek-id", "") or "").strip()[:100]
 
 
 def _deel_sleutel_ok(request: Request, sleutel: str) -> bool:
@@ -183,6 +198,10 @@ async def deel_maaltijd(
     en de portie in procenten (100 = alles). Daarna volgen met /deel/status."""
     if not _deel_sleutel_ok(request, sleutel):
         return PlainTextResponse("Onjuiste deel-sleutel", status_code=401)
+    verzoek_id = _verzoek_id(request)
+    eerder = verzoek_antwoord(verzoek_id, "maaltijd")
+    if eerder is not None:
+        return Response(eerder, media_type="application/json")
     try:
         soorten_lijst = [str(x) for x in json.loads(soorten or "[]")][:6]
     except Exception:
@@ -193,32 +212,59 @@ async def deel_maaltijd(
         uit = await _maak_maaltijd(tekst[:500], portie, soorten_lijst, fotos[:6], [], ean_lijst, "via Home-Hub")
     except HTTPException as e:
         return PlainTextResponse(str(e.detail), status_code=e.status_code)
+    bewaar_verzoek(verzoek_id, "maaltijd", json.dumps(uit))
     return Response(json.dumps(uit), media_type="application/json")
 
 
 @app.get("/deel/vragen")
 def deel_vragen(request: Request, sleutel: str = Query(default="")) -> Response:
-    """Voorraadvragen voor JARVIS ("Is X op?"), met frequentielimiet. Elke vraag komt maar één keer mee."""
+    """Oude voorraadvragen voor Home-Hub-versies zonder dag-analyse. Nieuwe versies gebruiken /deel/dag_analyse."""
     if not _deel_sleutel_ok(request, sleutel):
         return PlainTextResponse("Onjuiste deel-sleutel", status_code=401)
     vragen = voorraadvragen.nieuwe_vragen(date.today())
     return Response(json.dumps({"vragen": vragen}), media_type="application/json")
 
 
-@app.post("/deel/antwoord")
-def deel_antwoord(
-    request: Request, regel_id: int = Query(...), op: bool = Query(...), sleutel: str = Query(default="")
-) -> Response:
-    """Antwoord op een voorraadvraag. De duur wordt vastgezet, zodat het leren van verbruik er rekening mee houdt."""
+@app.get("/deel/dag_analyse")
+def deel_dag_analyse(request: Request, sleutel: str = Query(default="")) -> Response:
+    """Kleine dag-analyse voor JARVIS: samenvatting plus hoogstens 2 voorraadvragen. Per kalenderdag hetzelfde antwoord."""
     if not _deel_sleutel_ok(request, sleutel):
         return PlainTextResponse("Onjuiste deel-sleutel", status_code=401)
+    return Response(json.dumps(dag_analyse.voor_dag(date.today())), media_type="application/json")
+
+
+@app.post("/deel/antwoord")
+def deel_antwoord(
+    request: Request,
+    regel_id: int = Query(...),
+    status: str = Query(default=""),
+    op: Optional[bool] = Query(default=None),
+    sleutel: str = Query(default=""),
+) -> Response:
+    """Antwoord op een voorraadvraag: status=op|nog_niet|overslaan (of de oude op=true|false).
+    - op: alleen deze aankoop krijgt de werkelijke duur (tot vandaag);
+    - nog_niet: deze regel wordt een paar dagen niet gevraagd; de duur blijft ongewijzigd;
+    - overslaan: deze regel wordt nooit meer gevraagd; de duur blijft ongewijzigd."""
+    if not _deel_sleutel_ok(request, sleutel):
+        return PlainTextResponse("Onjuiste deel-sleutel", status_code=401)
+    if not status:
+        if op is None:
+            return PlainTextResponse("Geef status=op|nog_niet|overslaan", status_code=400)
+        status = voorraadvragen.OP if op else voorraadvragen.NOG_NIET
+    if status not in voorraadvragen.STATUSSEN:
+        return PlainTextResponse("status moet op, nog_niet of overslaan zijn", status_code=400)
     rijen, _, _ = voorraadvragen._laad_regels_met_bon()
     r = next((x for x in rijen if x["id"] == regel_id), None)
     if not r:
         return PlainTextResponse("Regel niet gevonden", status_code=404)
-    dagen = voorraadvragen.antwoord_dagen(r, op, date.today())
-    api_patch_regel(regel_id, RegelPatch(dagen=dagen, dagen_vast=True))
-    return Response(json.dumps({"ok": True, "dagen": dagen}), media_type="application/json")
+    vandaag = date.today()
+    uit: Dict[str, Any] = {"ok": True, "status": status}
+    if status == voorraadvragen.OP:
+        dagen = voorraadvragen.werkelijke_dagen(r, vandaag)
+        api_patch_regel(regel_id, RegelPatch(dagen=dagen, dagen_vast=True))
+        uit["dagen"] = dagen
+    voorraadvragen.registreer_antwoord(regel_id, status, vandaag)
+    return Response(json.dumps(uit), media_type="application/json")
 
 
 @app.get("/api/deel_info")
