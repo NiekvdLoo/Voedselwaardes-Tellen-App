@@ -1,0 +1,7 @@
+# alleen voor de tests in CI; de add-on zelf installeert zijn pakketten in de Dockerfile
+fastapi
+python-multipart
+pillow
+rapidfuzz
+httpx
+pytest
