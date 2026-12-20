@@ -1112,6 +1112,52 @@ def probeer_zonder_llm(tekst: str, winkel: str, totaal: Optional[float]) -> Opti
     return regels
 
 
+BEKEND_PROMPT_EXTRA = (
+    "\n\nLET OP: {n} artikelregels van deze bon zijn al herkend en weggelaten. Haal alleen de artikelregels "
+    "eruit die hieronder nog staan. De som van deze regels klopt daarom NIET met het totaal; dat is goed zo."
+)
+
+
+def splits_bekende_regels(tekst: str, winkel: str) -> Tuple[List[Dict[str, Any]], str, int]:
+    """Hybride bon (0.5.32): regels die al in het geheugen staan direct overnemen, alleen de rest naar de lokale AI.
+
+    Bekend = een artikelregel ("NAAM  1,23") waarvan de bonnaam bij deze winkel al bij een product hoort, plus
+    kortingen (negatief bedrag) en regels die eerder als "geen voeding" zijn onthouden. Zulke regels gaan niet naar
+    het taalmodel. Uitzondering: staat er direct boven of onder een aantalregel ("2 x 3,19"), dan blijven beide in
+    de tekst voor het taalmodel, zodat aantal en bedrag aan het juiste product gekoppeld blijven.
+    Geeft (bekende regels, overgebleven tekst, aantal overgebleven artikelregels).
+    """
+    def met_bedrag(l: str) -> bool:
+        # elke regel met een bedrag die geen totaal/betaling is, ook "2 X 3,19  6,38" onder een naam zonder bedrag
+        return bool(ARTIKEL_REGEL.match(l.strip())) and not NIET_ARTIKEL.search(l)
+
+    if not winkel:
+        return [], tekst, sum(1 for l in tekst.splitlines() if met_bedrag(l))
+    lijnen = tekst.splitlines()
+    bekend: List[Dict[str, Any]] = []
+    rest: List[str] = []
+    for i, ruw in enumerate(lijnen):
+        lijn = ruw.strip()
+        buren = (lijnen[i - 1] if i > 0 else "", lijnen[i + 1] if i + 1 < len(lijnen) else "")
+        m = ARTIKEL_REGEL.match(lijn) if lijn else None
+        if (not m or NIET_ARTIKEL.search(lijn) or AANTAL_REGEL.search(lijn)
+                or any(_is_aantalregel(b) for b in buren)):
+            rest.append(ruw)
+            continue
+        naam = m.group("naam").strip()
+        bedrag = _getal(m.group("bedrag"))
+        if bedrag is None:
+            rest.append(ruw)
+        elif bedrag < 0 or geheugen.is_nonfood(winkel, naam):
+            bekend.append({"omschrijving": naam, "naam_voluit": naam, "bedrag": bedrag, "voeding": False})
+        elif geheugen.zoek_bonnaam(winkel, naam):
+            bekend.append({"omschrijving": naam, "naam_voluit": naam, "bedrag": bedrag, "voeding": True})
+        else:
+            rest.append(ruw)
+    rest_tekst = "\n".join(rest)
+    return bekend, rest_tekst, sum(1 for l in rest if met_bedrag(l))
+
+
 DEEL_MAX_REGELS = 18     # artikelregels per vraag aan het taalmodel
 DEEL_VANAF_REGELS = 24   # pas vanaf zoveel artikelregels in delen (korte bonnen gaan in één keer)
 DEEL_PROMPT_EXTRA = (
@@ -1152,7 +1198,7 @@ def _verdeel_bontekst(tekst: str, max_regels: int = DEEL_MAX_REGELS, vanaf: int 
     return ["\n".join(d) for d in delen if any(x.strip() for x in d)]
 
 
-def _tekstmodel_bon(schone_tekst: str) -> Tuple[Dict[str, Any], str]:
+def _tekstmodel_bon(schone_tekst: str, extra: str = "") -> Tuple[Dict[str, Any], str]:
     """Bontekst -> JSON via het taalmodel. Lange bonnen in delen, zodat één vraag nooit de time-out raakt.
 
     Lukt een deel niet (bijv. time-out), dan gaan de andere delen gewoon door en krijgt de bon "nakijken"
@@ -1160,7 +1206,7 @@ def _tekstmodel_bon(schone_tekst: str) -> Tuple[Dict[str, Any], str]:
     """
     delen = _verdeel_bontekst(schone_tekst)
     if len(delen) == 1:
-        return _ollama_chat(PROMPT + "\n\nBON:\n" + schone_tekst, model=TEKST_MODEL, ctx=8192, keep_alive=0), ""
+        return _ollama_chat(PROMPT + extra + "\n\nBON:\n" + schone_tekst, model=TEKST_MODEL, ctx=8192, keep_alive=0), ""
     n = len(delen)
     samen: Dict[str, Any] = {"winkel": "", "datum": "", "totaal": None, "regels": []}
     mislukt: List[int] = []
@@ -1168,7 +1214,7 @@ def _tekstmodel_bon(schone_tekst: str) -> Tuple[Dict[str, Any], str]:
     for i, deel in enumerate(delen, 1):
         try:
             uit = _ollama_chat(
-                PROMPT + DEEL_PROMPT_EXTRA.format(i=i, n=n) + "\n\nBON (deel %d van %d):\n" % (i, n) + deel,
+                PROMPT + extra + DEEL_PROMPT_EXTRA.format(i=i, n=n) + "\n\nBON (deel %d van %d):\n" % (i, n) + deel,
                 model=TEKST_MODEL, ctx=8192, keep_alive="2m" if i < n else 0,
             )
         except Exception as e:  # noqa: BLE001 - één deel mag de hele bon niet laten vallen
@@ -1219,17 +1265,31 @@ def _verwerk_bon(bon_id: int) -> None:
         _sla_bonregels_op(bon_id, winkel_meta, datum_meta, totaal_meta, 0, snel, hand_regels, t0,
                           extra_json=json.dumps({"zonder_taalmodel": True}))
         return
-    uitkomst, deel_reden = _tekstmodel_bon(schone_tekst)
+    # 0.5.32: bekende regels direct uit het geheugen, alleen de onbekende naar de lokale AI
+    bekend, rest_tekst, rest_artikelen = splits_bekende_regels(schone_tekst, winkel_meta)
+    if bekend and rest_artikelen == 0 and datum_meta:
+        uitkomst, deel_reden = {"regels": []}, ""
+    elif bekend:
+        uitkomst, deel_reden = _tekstmodel_bon(rest_tekst, BEKEND_PROMPT_EXTRA.format(n=len(bekend)))
+    else:
+        uitkomst, deel_reden = _tekstmodel_bon(schone_tekst)
 
     winkel = winkel_meta or _detecteer_winkel(str(uitkomst.get("winkel") or ""), schone_tekst)
     datum = datum_meta or _detecteer_datum(str(uitkomst.get("datum") or ""), schone_tekst)
     totaal = totaal_meta if totaal_meta is not None else _getal(uitkomst.get("totaal"))
 
-    regels_raw = [g for g in (uitkomst.get("regels") or []) if isinstance(g, dict)]
+    regels_raw = bekend + [g for g in (uitkomst.get("regels") or []) if isinstance(g, dict)]
+    # totaalcheck altijd over de hele bon: bekende regels + wat de lokale AI vond
     som_alle = sum((_getal(g.get("bedrag")) or 0.0) for g in regels_raw)
     nakijken = 1 if (deel_reden or not winkel or not datum or totaal is None or abs(som_alle - totaal) > 0.05) else 0
+    extra: Dict[str, Any] = {}
+    if deel_reden:
+        extra["delen_mislukt"] = deel_reden
+    if bekend:
+        extra["uit_geheugen"] = len(bekend)
+        log.info("bon %s: %d regels uit het geheugen, %d naar de lokale AI", bon_id, len(bekend), rest_artikelen)
     _sla_bonregels_op(bon_id, winkel, datum, totaal, nakijken, regels_raw, hand_regels, t0,
-                      extra_json=json.dumps({"delen_mislukt": deel_reden}) if deel_reden else "")
+                      extra_json=json.dumps(extra) if extra else "")
 
 
 def _verwerk_bonfoto(bon_id: int) -> None:

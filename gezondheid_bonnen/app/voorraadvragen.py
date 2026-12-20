@@ -1,10 +1,19 @@
-"""Voorraadvragen voor JARVIS in de Home-Hub-app: "Is X op?" als een product rond zijn verwachte einddatum zit.
+"""Voorraadvragen voor JARVIS in de Home-Hub-app: "Is X op?", alleen bij echte twijfel.
 
-Sinds 0.5.31 komen de vragen uit de dagelijkse analyse (zie dag_analyse.py). Selectie:
-- alleen regels waarvan de verwachte einddatum tussen VENSTER_VOOR dagen geleden en VENSTER_NA dag vooruit ligt;
-- eerst wat het dichtst bij de einddatum zit, dan wat vaker gekocht is, dan verse producten;
-- geen maaltijden, geen regels die uit staan, geen regels waarvan je de duur zelf hebt vastgezet;
-- niet als de regel al beantwoord is (op), overgeslagen is, of nog gesnoozed is (nog niet).
+Sinds 0.5.31 komen de vragen uit de dagelijkse analyse (zie dag_analyse.py). Sinds 0.5.32 wordt alleen gevraagd als
+BEIDE gelden, anders blijft de lijst leeg:
+- onzeker: de productgroep heeft nog geen stabiel ritme (minder dan STABIEL_METINGEN gemeten duren) of de gemeten
+  duren lopen sterk uiteen (spreiding > ONZEKER_SPREIDING). Een stabiel ritme (3+ metingen, spreiding <=
+  STABIEL_SPREIDING) wordt nooit gevraagd, ook niet via de kcal-trend;
+- impact: jouw deel van de aankoop is minstens MIN_KCAL kcal.
+Twee aanleidingen:
+1. einddatum: de verwachte einddatum ligt tussen VENSTER_VOOR dagen geleden en VENSTER_NA dag vooruit;
+2. kcal-trend: met minstens TREND_HISTORIE_DAGEN dagen historie en een 7-daags gemiddelde dat meer dan
+   TREND_STIJGING hoger ligt dan de 7 dagen ervoor, mag ook een onzekere grote kcal-drager uit de actieve voorraad
+   gevraagd worden die nog niet bij zijn einddatum is.
+Eerst de einddatum-vragen (dichtst bij de einddatum, dan meeste kcal), dan de trend-vragen (meeste kcal).
+Geen maaltijden, geen regels die uit staan, geen regels waarvan je de duur zelf hebt vastgezet, en niet als de regel
+al beantwoord is (op), overgeslagen is, of nog gesnoozed is (nog niet).
 
 Antwoorden (per aankoopregel, nooit per product):
 - op: deze aankoop krijgt zijn werkelijke duur (tot vandaag); het leren van verbruik telt dat als één meetpunt;
@@ -16,13 +25,21 @@ from datetime import date, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from .db import get_instelling, set_instelling
-from .duur import VERSE_MAX, _laad_regels_met_bon, _parse_datum
+from .duur import _inname_voor_dag, _laad_regels_met_bon, _parse_datum, effectief_deel
 
 MAX_VRAGEN = 2
 VENSTER_VOOR = 3   # einddatum hoogstens zoveel dagen geleden
 VENSTER_NA = 1     # einddatum hoogstens zoveel dagen vooruit
 SNOOZE_DAGEN = 4
 BEWAAR_DAGEN = 90  # antwoorden zo lang onthouden
+
+# 0.5.32: alleen echte twijfel
+MIN_KCAL = 1000            # jouw deel van één aankoop
+STABIEL_METINGEN = 3
+STABIEL_SPREIDING = 0.25   # standaardafwijking / gemiddelde van de gemeten duren
+ONZEKER_SPREIDING = 0.40
+TREND_HISTORIE_DAGEN = 14
+TREND_STIJGING = 0.15      # 7-daags gemiddelde meer dan 15 % hoger dan de 7 dagen ervoor
 
 OP = "op"
 NOG_NIET = "nog_niet"
@@ -67,25 +84,61 @@ def geblokkeerd(regel_id: int, vandaag: date, alle: Optional[Dict[str, Dict[str,
     return bool(tot and vandaag < tot)
 
 
-def _groep(r: Dict[str, Any]) -> str:
-    return str(r.get("productgroep") or r.get("naam") or "").strip().lower()
+def zekerheid(r: Dict[str, Any]) -> str:
+    """'stabiel', 'onzeker' of 'redelijk' op basis van het geleerde ritme van de productgroep."""
+    n = int(r.get("_metingen") or 0)
+    sp = r.get("_spreiding")
+    if n >= STABIEL_METINGEN and sp is not None and sp <= STABIEL_SPREIDING:
+        return "stabiel"
+    if n < STABIEL_METINGEN or (sp is not None and sp > ONZEKER_SPREIDING):
+        return "onzeker"
+    return "redelijk"
+
+
+def kcal_mijn_deel(r: Dict[str, Any], standaard_deel: float) -> float:
+    return float(r.get("kcal") or 0) * float(r.get("gewicht_g") or 0) / 100.0 * effectief_deel(r, standaard_deel) / 100.0
+
+
+def kcal_trend(vandaag: date, rijen: List[Dict[str, Any]], duren: Dict[int, int],
+               standaard_deel: float) -> Optional[Tuple[float, float]]:
+    """(gemiddelde 7 dagen daarvoor, gemiddelde laatste 7 dagen) als je kcal duidelijk oploopt, anders None.
+    Alleen met minstens TREND_HISTORIE_DAGEN dagen historie."""
+    data = [d for d in (_parse_datum(r.get("datum") or "") for r in rijen) if d]
+    if not data or (vandaag - min(data)).days < TREND_HISTORIE_DAGEN:
+        return None
+    dag = lambda i: _inname_voor_dag(vandaag - timedelta(days=i), rijen, duren, standaard_deel)["kcal"]  # noqa: E731
+    recent = sum(dag(i) for i in range(1, 8)) / 7.0
+    ervoor = sum(dag(i) for i in range(8, 15)) / 7.0
+    if ervoor > 0 and recent > ervoor * (1 + TREND_STIJGING):
+        return ervoor, recent
+    return None
+
+
+def _datum_kort(r: Dict[str, Any]) -> str:
+    gekocht = _parse_datum(r.get("datum") or "")
+    return gekocht.strftime("%d-%m") if gekocht else str(r.get("datum") or "")
 
 
 def kandidaten(
     vandaag: date, rijen: List[Dict[str, Any]], duren: Dict[int, int],
-    alle: Optional[Dict[str, Dict[str, str]]] = None,
+    alle: Optional[Dict[str, Dict[str, str]]] = None, standaard_deel: Optional[float] = None,
 ) -> List[Dict[str, Any]]:
-    """Alle regels die nu gevraagd mogen worden, beste eerst."""
+    """Alle regels die nu gevraagd mogen worden, beste eerst. Leeg als er geen echte twijfel is."""
     alle = alle if alle is not None else antwoorden()
-    aankoopdagen: Dict[str, set] = {}
-    for r in rijen:
-        if not r.get("hand_toegevoegd"):
-            aankoopdagen.setdefault(_groep(r), set()).add(r.get("datum"))
-    gevonden: List[Tuple[Tuple[int, int, int], Dict[str, Any]]] = []
+    if standaard_deel is None:
+        standaard_deel = float(get_instelling("standaard_deel_pct", "50") or 50)
+    trend = kcal_trend(vandaag, rijen, duren, standaard_deel)
+    einddatum: List[Tuple[Tuple[int, float, int], Dict[str, Any]]] = []
+    via_trend: List[Tuple[Tuple[float, int], Dict[str, Any]]] = []
     for r in rijen:
         if r.get("uit") or r.get("hand_toegevoegd") or r.get("dagen_vast"):
             continue
         if geblokkeerd(r["id"], vandaag, alle):
+            continue
+        if zekerheid(r) != "onzeker":
+            continue
+        kcal = kcal_mijn_deel(r, standaard_deel)
+        if kcal < MIN_KCAL:
             continue
         start = _parse_datum(r.get("_start") or r.get("datum") or "")
         dagen = duren.get(r["id"], 7)
@@ -96,32 +149,37 @@ def kandidaten(
         snooze_tot = _parse_datum(a.get("snooze_tot", "")) if a.get("status") == NOG_NIET else None
         if snooze_tot and snooze_tot > eind:
             eind = snooze_tot  # na "nog niet" telt het einde van de snooze als nieuwe verwachte einddatum
-        if not (vandaag - timedelta(days=VENSTER_VOOR) <= eind <= vandaag + timedelta(days=VENSTER_NA)):
-            continue
-        keer = len(aankoopdagen.get(_groep(r), ()))
-        vers = r.get("categorie") in VERSE_MAX
-        sinds = (vandaag - start).days
-        gekocht = _parse_datum(r.get("datum") or "")
-        if snooze_tot:
-            reden = f"vorige keer nog niet op; gekocht op {gekocht.strftime('%d-%m') if gekocht else r.get('datum')}"
-        else:
-            reden = f"meestal na ~{dagen} dagen op, gekocht op {gekocht.strftime('%d-%m') if gekocht else r.get('datum')}"
         vraag = {
             "regel_id": r["id"],
             "naam": r["naam"],
             "gekocht": r.get("datum") or "",
             "winkel": r.get("winkel") or "",
-            "reden": reden,
+            "reden": "",
             "dagen_verwacht": dagen,
-            "dagen_sinds_start": sinds,
+            "dagen_sinds_start": (vandaag - start).days,
+            "kcal": round(kcal),
+            "aanleiding": "einddatum",
         }
-        gevonden.append(((abs((eind - vandaag).days), -keer, 0 if vers else 1), vraag))
-    gevonden.sort(key=lambda k: (k[0], k[1]["regel_id"]))
-    return [v for _, v in gevonden]
+        if vandaag - timedelta(days=VENSTER_VOOR) <= eind <= vandaag + timedelta(days=VENSTER_NA):
+            if snooze_tot:
+                vraag["reden"] = f"vorige keer nog niet op; gekocht op {_datum_kort(r)}"
+            else:
+                vraag["reden"] = f"verwacht na ~{dagen} dagen op, gekocht op {_datum_kort(r)}; ritme nog onzeker"
+            einddatum.append(((abs((eind - vandaag).days), -kcal, r["id"]), vraag))
+        elif trend and vandaag < eind:
+            ervoor, recent = trend
+            vraag["aanleiding"] = "kcal_trend"
+            vraag["reden"] = (f"je kcal per dag loopt op (van ~{round(ervoor)} naar ~{round(recent)}); dit telt zwaar "
+                              f"mee en het ritme is nog onzeker; gekocht op {_datum_kort(r)}")
+            via_trend.append(((-kcal, r["id"]), vraag))
+    einddatum.sort(key=lambda k: k[0])
+    via_trend.sort(key=lambda k: k[0])
+    return [v for _, v in einddatum] + [v for _, v in via_trend]
 
 
-def kies(vandaag: date, rijen: List[Dict[str, Any]], duren: Dict[int, int], aantal: int = MAX_VRAGEN) -> List[Dict[str, Any]]:
-    return kandidaten(vandaag, rijen, duren)[:aantal]
+def kies(vandaag: date, rijen: List[Dict[str, Any]], duren: Dict[int, int], aantal: int = MAX_VRAGEN,
+         standaard_deel: Optional[float] = None) -> List[Dict[str, Any]]:
+    return kandidaten(vandaag, rijen, duren, standaard_deel=standaard_deel)[:aantal]
 
 
 def werkelijke_dagen(r: Dict[str, Any], vandaag: date) -> int:
@@ -137,9 +195,9 @@ def nieuwe_vragen(vandaag: date) -> List[Dict[str, Any]]:
     ruimte = MAX_VRAGEN - sum(1 for d in gesteld.values() if d == vandaag_s)
     if ruimte <= 0:
         return []
-    rijen, duren, _ = _laad_regels_met_bon()
+    rijen, duren, standaard_deel = _laad_regels_met_bon()
     uit = []
-    for v in kandidaten(vandaag, rijen, duren):
+    for v in kandidaten(vandaag, rijen, duren, standaard_deel=standaard_deel):
         laatst = _parse_datum(gesteld.get(str(v["regel_id"]), ""))
         if laatst and (vandaag - laatst).days < COOLDOWN_DAGEN:
             continue

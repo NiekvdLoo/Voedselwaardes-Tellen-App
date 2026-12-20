@@ -69,7 +69,7 @@ def maak(vandaag: date) -> Dict[str, Any]:
     gem_kcal = sum(d["kcal"] for d in week) / 7
     gem_eiwit = sum(d["eiwit"] for d in week) / 7
     gelogd = _gelogd_vandaag(vandaag)
-    vragen = voorraadvragen.kies(vandaag, rijen, duren)
+    vragen = voorraadvragen.kies(vandaag, rijen, duren, standaard_deel=deel)
     bijna_op = [p["naam"] for p in voorraad(vandaag, rijen, duren, deel)["producten"] if p["dagen_over"] <= 1][:3]
 
     zinnen: List[str] = []

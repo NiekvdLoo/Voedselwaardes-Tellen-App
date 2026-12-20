@@ -104,13 +104,47 @@ LEER_GEWICHT_UITSCHIETER = 0.15  # meetpunt dat meer dan 2x afwijkt (bijv. alvas
 MAX_DOORSCHUIVEN = 60      # een voorraad schuift hooguit zoveel dagen door
 
 
+MAX_PAUZE_FACTOR = 3       # een pauze langer dan 3x de verwachte duur is geen meetpunt (0.5.32)
+
+# 0.5.32: bij welk gewicht hoort de standaardduur van een categorie (een gewone verpakking voor één huishouden)?
+# 150 g kaas gaat dan korter mee dan 1 kg kaas. Aannames; bijstellen mag.
+STANDAARD_GRAM: Dict[str, float] = {
+    "Vlees": 500, "Vis": 300, "Groente/fruit": 1000, "Zuivel": 1000, "Brood": 800,
+    "Eieren": 600, "Beleg": 300, "Droog": 500, "Suiker/meel/olie": 1000, "Kruiden": 50,
+    "Kruidenmix": 40, "Sauzen": 400, "Snack": 200, "Drinken": 1500, "Maaltijd": 450,
+}
+SCHAAL_MIN, SCHAAL_MAX = 0.25, 4.0  # nooit meer dan 4x korter of langer dan de standaard
+
+
+def standaardduur(categorie: str, gram: float) -> int:
+    """Standaardduur van een categorie, meegeschaald met het gewicht ten opzichte van een gewone verpakking."""
+    basis = VERSE_MAX.get(categorie) or VASTE_STANDAARDEN.get(categorie, 7)
+    ref = STANDAARD_GRAM.get(categorie)
+    if not ref or not gram or gram <= 0:
+        return basis
+    factor = max(SCHAAL_MIN, min(SCHAAL_MAX, float(gram) / ref))
+    mx = LEREN_MAX_VERS if categorie in VERSE_MAX else LEREN_MAX_HOUDBAAR
+    return int(max(1, min(round(basis * factor), mx)))
+
+
 def _startduur(regels: List[Dict[str, Any]]) -> int:
-    """Duur van de eerste aankoop als startwaarde: jouw duur, anders de standaard van de categorie."""
+    """Duur van de eerste aankoop als startwaarde: jouw duur, anders de standaard van de categorie naar gewicht."""
     eigen = [int(r["dagen"]) for r in regels if r.get("dagen")]
     if eigen:
         return max(eigen)
     cat = regels[0].get("categorie") or ""
-    return VERSE_MAX.get(cat) or VASTE_STANDAARDEN.get(cat, 7)
+    return standaardduur(cat, sum(float(r.get("gewicht_g") or 0) for r in regels))
+
+
+def _spreiding(waarden: List[float]) -> Optional[float]:
+    """Spreiding van gemeten duren: standaardafwijking gedeeld door het gemiddelde (None bij minder dan 2)."""
+    if len(waarden) < 2:
+        return None
+    gem = sum(waarden) / len(waarden)
+    if gem <= 0:
+        return None
+    var = sum((w - gem) ** 2 for w in waarden) / len(waarden)
+    return round(var ** 0.5 / gem, 3)
 
 
 def geleerde_duren(rijen: List[Dict[str, Any]], vanaf: Optional[date] = None) -> Dict[int, Dict[str, Any]]:
@@ -123,7 +157,10 @@ def geleerde_duren(rijen: List[Dict[str, Any]], vanaf: Optional[date] = None) ->
       (sinds 0.5.31 ook met 15 % als hij meer dan 2x afwijkt);
     - elke aankoop gaat mee: gram / huidig verbruik per dag; jouw vastgezette duur gaat altijd voor;
     - voorraad: is de vorige aankoop nog niet op, dan begint de volgende pas als die op is.
+    - een pauze langer dan 3x de verwachte duur telt niet als meetpunt (0.5.32);
+    - de eerste aankoop begint met de standaardduur meegeschaald naar het gewicht (0.5.32).
     Meerdere producten van één groep op dezelfde dag tellen als één voorraad. Pas vanaf 2 aankoopdagen.
+    Geeft ook het aantal metingen en de spreiding van de gemeten duren (voor de voorraadvragen).
     Geeft {regel_id: {"dagen", "bron", "uitleg", "start"}}.
     """
     vanaf = vanaf if vanaf is not None else _leren_vanaf()
@@ -153,13 +190,22 @@ def geleerde_duren(rijen: List[Dict[str, Any]], vanaf: Optional[date] = None) ->
 
         # 1. verbruik per dag als lopend gemiddelde
         verbruik = gram[data[0]] / max(1, vast.get(data[0]) or _startduur(per_dag[data[0]]))
+        gemeten: List[float] = []  # gemeten duren in dagen, voor de spreiding (voorraadvragen)
         for i in range(1, len(data)):
             vorige = data[i - 1]
             if vorige in vast:
                 # jouw duur (of "op" vanuit Home-Hub) is een echt meetpunt voor die ene aankoop
                 meting = gram[vorige] / vast[vorige]
+                gemeten.append(float(vast[vorige]))
             else:
-                meting = gram[vorige] / max(1, (data[i] - vorige).days)
+                pauze = max(1, (data[i] - vorige).days)
+                verwacht = gram[vorige] / verbruik if verbruik > 0 else pauze
+                if pauze > MAX_PAUZE_FACTOR * max(1.0, verwacht):
+                    # 0.5.32: lange pauze (bijv. chips of aardbeien na 40 dagen): het product was al lang op,
+                    # alleen weten we niet wanneer. Geen meetpunt, zodat het verbruik niet ten onrechte daalt.
+                    continue
+                meting = gram[vorige] / pauze
+                gemeten.append(float(pauze))
             # 0.5.31: ook een vastgezette duur telt als uitschieter maar half mee, zodat één snelle of trage
             # verpakking niet meteen de verwachte duur van de volgende aankoop bepaalt
             w = LEER_GEWICHT_UITSCHIETER if (meting > 2 * verbruik or meting < verbruik / 2) else LEER_GEWICHT
@@ -184,14 +230,16 @@ def geleerde_duren(rijen: List[Dict[str, Any]], vanaf: Optional[date] = None) ->
                 if start > d:
                     uitleg += f"; begint op {start.strftime('%d-%m')}, als de vorige op is"
                 uitkomst[r["id"]] = {"dagen": dagen, "bron": "eigen" if d in vast else "geleerd", "uitleg": uitleg,
-                                     "start": start.isoformat() if start > d else None}
+                                     "start": start.isoformat() if start > d else None,
+                                     "metingen": len(gemeten), "spreiding": _spreiding(gemeten)}
             if d in vast:
                 # vastgezette regels: alleen hun begindatum kan doorschuiven
                 for r in per_dag[d]:
                     if r.get("dagen_vast") and start > d:
                         uitkomst[r["id"]] = {"dagen": dagen, "bron": "eigen",
                                              "uitleg": f"door jou vastgezet; begint op {start.strftime('%d-%m')}, als de vorige op is",
-                                             "start": start.isoformat()}
+                                             "start": start.isoformat(),
+                                             "metingen": len(gemeten), "spreiding": _spreiding(gemeten)}
     return uitkomst
 
 
@@ -242,14 +290,28 @@ def effectieve_dagen_map(rijen: List[Dict[str, Any]], geleerd: Optional[Dict[int
         elif r["categorie"] in VERSE_MAX:
             result[rid] = verse.get(rid, VERSE_MAX[r["categorie"]])
         else:
-            result[rid] = VASTE_STANDAARDEN.get(r["categorie"], 7)
+            result[rid] = standaardduur(r["categorie"], float(r.get("gewicht_g") or 0))
     return result
 
 
 def effectief_deel(r: Dict[str, Any], standaard_deel: float) -> float:
+    """Jouw deel van een regel in procent. Volgorde (0.5.32):
+    1. het deel van de regel zelf (ook 0 %);
+    2. maaltijden en snacks: 100 %;
+    3. "Mijn deel standaard (%)" van het product (variant, anders het basisproduct), ook 0 %;
+    4. de algemene standaard (50 %).
+    Overal `is not None`: 0 % betekent "eet ik niet" en mag nooit terugvallen op 50 %."""
+    if r.get("deel_pct") is not None:
+        return float(r["deel_pct"])
     if r.get("hand_toegevoegd"):
-        return float(r["deel_pct"] if r["deel_pct"] is not None else 100.0)
-    return float(r["deel_pct"] if r["deel_pct"] is not None else standaard_deel)
+        return 100.0
+    if r.get("product_deel_pct") is not None:
+        return float(r["product_deel_pct"])
+    return float(standaard_deel)
+
+
+# deel van het product in SQL (variant gaat voor op basis); COALESCE laat 0 staan, alleen NULL valt door
+PRODUCT_DEEL_SQL = "COALESCE(p.deel_pct, pb.deel_pct) AS product_deel_pct"
 
 
 def _laad_regels_met_bon() -> Tuple[List[Dict[str, Any]], Dict[int, int], float]:
@@ -260,7 +322,8 @@ def _laad_regels_met_bon() -> Tuple[List[Dict[str, Any]], Dict[int, int], float]
             for r in conn.execute(
                 """
                 SELECT r.*, b.datum, b.aangemaakt, b.winkel, b.status AS status_bon,
-                       COALESCE(NULLIF(p.subcategorie, ''), pb.subcategorie, '') AS productgroep
+                       COALESCE(NULLIF(p.subcategorie, ''), pb.subcategorie, '') AS productgroep,
+                       """ + PRODUCT_DEEL_SQL + """
                 FROM regels r
                 JOIN bonnen b ON b.id = r.bon_id
                 LEFT JOIN producten p ON p.id = r.product_id
@@ -272,7 +335,10 @@ def _laad_regels_met_bon() -> Tuple[List[Dict[str, Any]], Dict[int, int], float]
     geleerd = geleerde_duren(rijen)
     duren = effectieve_dagen_map(rijen, geleerd)
     for r in rijen:
-        r["_start"] = (geleerd.get(r["id"]) or {}).get("start")
+        g = geleerd.get(r["id"]) or {}
+        r["_start"] = g.get("start")
+        r["_metingen"] = int(g.get("metingen") or 0)  # 0 = nog geen geleerd ritme
+        r["_spreiding"] = g.get("spreiding")
     return rijen, duren, standaard_deel
 
 

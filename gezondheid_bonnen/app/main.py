@@ -19,9 +19,9 @@ from . import geheugen
 from .db import (
     FOTOS_DIR, UPLOADS_DIR, bewaar_verzoek, get_conn, get_instelling, init_db, set_instelling, verzoek_antwoord,
 )
-from .duur import dag_detail, dagen_uitleg, effectief_deel, effectieve_dagen_map, weekoverzicht
+from .duur import PRODUCT_DEEL_SQL, dag_detail, dagen_uitleg, effectief_deel, effectieve_dagen_map, weekoverzicht
 from .ha_push import lees_state, start_ha_push_loop, trigger_push
-from . import brievenbus, dag_analyse, verwerk, voorraadvragen
+from . import brievenbus, dag_analyse, twijfel, verwerk, voorraadvragen
 from .verwerk import get_status, splits_maaltijdtekst, start_worker, voeg_toe_aan_wachtrij
 from .voeding import zoek_off
 
@@ -29,7 +29,7 @@ log = logging.getLogger("bonnen")
 # eigen informatieregels (brievenbus, geheugen) ook in de app-log, naast die van uvicorn
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-VERSIE = "0.5.31"
+VERSIE = "0.5.32"
 app = FastAPI(title="Voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
@@ -133,6 +133,7 @@ def deel_status(request: Request, ids: str = Query(default=""), sleutel: str = Q
     except ValueError:
         return PlainTextResponse("ids moet een lijst met getallen zijn", status_code=400)
     uit: List[Dict[str, Any]] = []
+    standaard_deel = float(get_instelling("standaard_deel_pct", "50") or 50)
     with get_conn() as conn:
         for bon_id in bon_ids:
             b = conn.execute(
@@ -144,8 +145,11 @@ def deel_status(request: Request, ids: str = Query(default=""), sleutel: str = Q
                 continue
             # kcal en eiwit staan per 100 g; de hele regel is dat maal gewicht_g / 100
             regels = conn.execute(
-                "SELECT id, naam, bonnaam, status, kcal * gewicht_g / 100.0 AS kcal_regel, eiwit * gewicht_g / 100.0 AS eiwit_regel "
-                "FROM regels WHERE bon_id = ? ORDER BY kcal_regel DESC", (bon_id,)
+                "SELECT r.id, r.naam, r.bonnaam, r.status, r.reden, r.uit, r.kcal, r.gewicht_g, r.deel_pct, r.hand_toegevoegd, "
+                "r.kcal * r.gewicht_g / 100.0 AS kcal_regel, r.eiwit * r.gewicht_g / 100.0 AS eiwit_regel, "
+                + PRODUCT_DEEL_SQL + " FROM regels r "
+                "LEFT JOIN producten p ON p.id = r.product_id LEFT JOIN producten pb ON pb.id = p.basis_id "
+                "WHERE r.bon_id = ? ORDER BY kcal_regel DESC", (bon_id,)
             ).fetchall()
             uit.append({
                 "id": b["id"],
@@ -154,10 +158,11 @@ def deel_status(request: Request, ids: str = Query(default=""), sleutel: str = Q
                 "datum": b["datum"],
                 "fout": b["fout"] if b["status"] == "fout" else "",
                 "aantal_regels": len(regels),
-                # twijfel: voor de vraag "Op je bon stond X. Is dat Y?" in de app
+                # twijfel: voor de vraag "Op je bon stond X. Is dat Y?" in de app; sinds 0.5.32 alleen echte twijfel
+                # met hoge kcal-impact (zie twijfel.py), dus vaak leeg
                 "twijfel": [
                     {"regel_id": r["id"], "bonnaam": r["bonnaam"] or r["naam"], "product": r["naam"]}
-                    for r in regels if r["status"] == "gok"
+                    for r in regels if twijfel.vragen_waard(dict(r), standaard_deel)
                 ][:5],
                 "kcal": round(sum(r["kcal_regel"] or 0 for r in regels)),
                 "eiwit": round(sum(r["eiwit_regel"] or 0 for r in regels)),
@@ -382,7 +387,8 @@ def api_bonnen(
             dict(r)
             for r in conn.execute(
                 "SELECT r.*, b.datum, b.aangemaakt, b.winkel, b.status AS status_bon, pb.naam AS wat_het_is, "
-                "COALESCE(NULLIF(p.subcategorie, ''), pb.subcategorie, '') AS productgroep, p.gewicht_g AS product_gewicht_g "
+                "COALESCE(NULLIF(p.subcategorie, ''), pb.subcategorie, '') AS productgroep, p.gewicht_g AS product_gewicht_g, "
+                + PRODUCT_DEEL_SQL + " "
                 "FROM regels r JOIN bonnen b ON b.id = r.bon_id "
                 "LEFT JOIN producten p ON p.id = r.product_id "
                 "LEFT JOIN producten pb ON pb.id = COALESCE(p.basis_id, p.id)"
