@@ -222,14 +222,57 @@ def _off_macro(p: Dict[str, Any]) -> Optional[Dict[str, float]]:
     }
 
 
-def off_meta(p: Dict[str, Any]) -> Dict[str, str]:
-    """0.5.33: Nutri-Score (a-e) en ingrediënten (NL als die er is, ingekort) als metadata."""
+GREEN_SCORES = ("a-plus", "a", "b", "c", "d", "e", "f")  # 0.5.39: Green-Score (voorheen Eco-Score)
+
+
+def _off_tags(waarde: Any, max_n: int = 30) -> List[str]:
+    """OFF-tags ("en:gluten", "nl:...") als leesbare lijst zonder taalvoorvoegsel: ["gluten", ...]."""
+    if not isinstance(waarde, list):
+        return []
+    uit: List[str] = []
+    for t in waarde:
+        t = str(t or "").strip()
+        if ":" in t[:4]:
+            t = t.split(":", 1)[1]
+        t = t.replace("-", " ").strip()[:60]
+        if t and t not in uit:
+            uit.append(t)
+    return uit[:max_n]
+
+
+def off_meta(p: Dict[str, Any]) -> Dict[str, Any]:
+    """0.5.33: Nutri-Score (a-e) en ingrediënten (NL als die er is, ingekort) als metadata.
+    0.5.39: ook NOVA-groep (1-4), allergenen, additieven (E-nummers), keurmerken en Green-Score.
+    Green-Score heet sinds OFF API 3.1 environmental_score_grade; via API v2 (wat de app gebruikt)
+    komt nog ecoscore_grade terug. Beide worden gevraagd, de nieuwe naam gaat voor."""
     ns = str(p.get("nutriscore_grade") or "").strip().lower()
     ingr = " ".join(str(p.get("ingredients_text_nl") or p.get("ingredients_text") or "").split())
-    return {"nutriscore": ns if ns in ("a", "b", "c", "d", "e") else "", "ingredienten": ingr[:500]}
+    try:
+        nova = int(float(p.get("nova_group") or 0))
+    except (TypeError, ValueError):
+        nova = 0
+    gs = ""
+    for k in ("environmental_score_grade", "ecoscore_grade"):
+        v = str(p.get(k) or "").strip().lower()
+        if v in GREEN_SCORES:
+            gs = v
+            break
+    code = str(p.get("code") or "").strip()
+    return {
+        "nutriscore": ns if ns in ("a", "b", "c", "d", "e") else "",
+        "ingredienten": ingr[:500],
+        "nova_groep": nova if 1 <= nova <= 4 else None,
+        "allergenen": _off_tags(p.get("allergens_tags")),
+        "additieven": [a.upper() if a[:1].lower() == "e" and a[1:2].isdigit() else a
+                       for a in _off_tags(p.get("additives_tags"))],
+        "keurmerken": _off_tags(p.get("labels_tags")),
+        "green_score": gs,
+        "meta_url": f"https://nl.openfoodfacts.org/product/{code}" if code.isdigit() else "",
+    }
 
 
-OFF_META_VELDEN = "nutriscore_grade,ingredients_text_nl,ingredients_text"
+OFF_META_VELDEN = ("nutriscore_grade,ingredients_text_nl,ingredients_text,nova_group,allergens_tags,"
+                   "additives_tags,labels_tags,environmental_score_grade,ecoscore_grade")
 
 
 def zoek_off(naam: str, ean: str = "") -> Optional[Tuple[Dict[str, float], str, str, Dict[str, str]]]:

@@ -442,6 +442,8 @@ def _laad_regels_met_bon() -> Tuple[List[Dict[str, Any]], Dict[int, int], float]
                 """
                 SELECT r.*, b.datum, b.aangemaakt, b.winkel, b.status AS status_bon,
                        COALESCE(NULLIF(p.subcategorie, ''), pb.subcategorie, '') AS productgroep,
+                       COALESCE(p.nova_groep, pb.nova_groep) AS nova_groep,
+                       COALESCE(NULLIF(p.nutriscore, ''), pb.nutriscore, '') AS nutriscore,
                        """ + PRODUCT_DEEL_SQL + """
                 FROM regels r
                 JOIN bonnen b ON b.id = r.bon_id

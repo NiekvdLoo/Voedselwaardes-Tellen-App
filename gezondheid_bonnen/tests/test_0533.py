@@ -238,8 +238,8 @@ def test_off_info_bewaart_ean_alleen_als_die_leeg_en_uniek_is():
 
 def test_off_meta_uit_product():
     from app.voeding import off_meta
-    assert off_meta({"nutriscore_grade": "c", "ingredients_text_nl": "tarwebloem, water"}) == \
-        {"nutriscore": "c", "ingredienten": "tarwebloem, water"}
+    meta = off_meta({"nutriscore_grade": "c", "ingredients_text_nl": "tarwebloem, water"})
+    assert {k: meta[k] for k in ("nutriscore", "ingredienten")} == {"nutriscore": "c", "ingredienten": "tarwebloem, water"}
     assert off_meta({"nutriscore_grade": "not-applicable", "ingredients_text": "sugar"})["nutriscore"] == ""
 
 
