@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.40
+- **Gerichte vragen van de wekelijkse analyse (`analyse_vragen`).** Antigravity kan via de brievenbus vragen aan Niek stellen; Home-Hub toont ze en stuurt het antwoord terug. De app bewaart alleen vraag en antwoord en doet er zelf niets mee.
+  - Nieuwe tabel `analyse_vragen` (`id`, `vraag`, `reden`, `onderwerp_json`, `opties_json`, `gesteld`, `geldig_tot`, `antwoord`, `antwoord_op`, `bron`, en `verwerkt_op`). Hij wordt bij het opstarten aangemaakt; verder verandert er niets.
+  - Brievenbus: `{"analyse_vragen": [{"id", "vraag", "reden", "onderwerp", "opties": [{"waarde", "label"}], "geldig_tot"}]}`. 2 tot 4 unieke opties, `geldig_tot` vandaag tot 60 dagen vooruit, hoogstens 4 open vragen tegelijk. Een bestaand `id` wordt niet opnieuw gesteld. Ongeldige vragen en vragen boven de limiet staan onder `genegeerd`; de rest gaat door.
+  - `GET /deel/dag_analyse` heeft een veld `analyse_vragen` met de open, niet verlopen vragen (altijd actueel, ook als de dag-analyse al bewaard was).
+  - `POST /deel/analyse_antwoord?id=..&waarde=..` (deel-sleutel, `X-Verzoek-Id`). Het eerste antwoord telt; daarna geeft elk verzoek 200 met `al_beantwoord: true`. 400 bij een waarde die niet in de opties staat, 404 bij een onbekend id, 410 bij een verlopen vraag, 401 zonder geldige deel-sleutel.
+  - `te_controleren.json`: `analyse_vragen_open` en `analyse_antwoorden` (beantwoord, nog niet verwerkt, hoogstens 28 dagen oud). Met `{"analyse_antwoorden_verwerkt": {"ids": [..]}}` meldt Antigravity dat een antwoord verwerkt is; tot dan blijft het staan, ook als een ronde halverwege stopt.
+- Tests: migratie, brievenbus (dubbel id, ongeldige opties, limiet van 4), dag-analyse (open, verlopen, beantwoord), antwoord (geldig, tweede keer, verzoek-id, ongeldige waarde, onbekend, verlopen, zonder sleutel) en de terugkoppeling met het 28-dagenbehoud.
+
 ## 0.5.39
 - **Productmetadata uitgebreid** (alleen informatie, telt nergens mee): bij producten staan nu ook de **NOVA-groep** (`nova_groep`, 1 tot 4) en in `off_meta` de **allergenen**, **additieven** (E-nummers), **keurmerken**, de **Green-Score** (`a-plus`, `a` t/m `f`; voorheen Eco-Score) en waar die gegevens vandaan komen (`meta_bron`: `winkel` of `off`, met `meta_url` en `meta_datum`). Bestaande databases krijgen de twee kolommen er bij het opstarten bij; er verandert verder niets.
 - **Open Food Facts** levert die velden mee bij een EAN-zoekactie, de zoekfunctie en "Zoek in OFF". De Green-Score heet bij OFF sinds API 3.1 `environmental_score_grade`; de app gebruikt API v2 en krijgt daar nog `ecoscore_grade`. Beide worden gevraagd, de nieuwe naam gaat voor.

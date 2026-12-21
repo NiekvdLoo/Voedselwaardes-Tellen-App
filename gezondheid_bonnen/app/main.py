@@ -21,7 +21,7 @@ from .db import (
 )
 from .duur import PRODUCT_DEEL_SQL, dag_detail, dagen_uitleg, effectief_deel, effectieve_dagen_map, weekoverzicht
 from .ha_push import lees_state, start_ha_push_loop, trigger_push
-from . import avondeten, brievenbus, dag_analyse, twijfel, verwerk, voorraadvragen
+from . import analyse_vragen, avondeten, brievenbus, dag_analyse, twijfel, verwerk, voorraadvragen
 from .verwerk import get_status, splits_maaltijdtekst, start_worker, voeg_toe_aan_wachtrij
 from .voeding import zoek_off
 
@@ -29,7 +29,7 @@ log = logging.getLogger("bonnen")
 # eigen informatieregels (brievenbus, geheugen) ook in de app-log, naast die van uvicorn
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-VERSIE = "0.5.39"
+VERSIE = "0.5.40"
 app = FastAPI(title="Voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
@@ -37,6 +37,7 @@ ALLE_IPS = os.environ.get("BONNEN_ALLE_IPS", "") == "1"  # alleen voor lokaal te
 DEEL_MAX_MB = 25
 DEEL_PADEN = (
     "/deel", "/deel/status", "/deel/bevestig", "/deel/vragen", "/deel/antwoord", "/deel/maaltijd", "/deel/dag_analyse",
+    "/deel/analyse_antwoord",  # 0.5.40
 )
 # bonnen en maaltijden die de telefoon mag volgen en bevestigen
 DEEL_BRONNEN = ("gedeeld vanaf telefoon", "via Home-Hub")
@@ -270,6 +271,31 @@ def deel_antwoord(
         uit["dagen"] = dagen
     voorraadvragen.registreer_antwoord(regel_id, status, vandaag)
     return Response(json.dumps(uit), media_type="application/json")
+
+
+@app.post("/deel/analyse_antwoord")
+def deel_analyse_antwoord(
+    request: Request,
+    id: str = Query(default=""),
+    waarde: str = Query(default=""),
+    sleutel: str = Query(default=""),
+) -> Response:
+    """0.5.40: antwoord op een vraag van de wekelijkse analyse (uit /deel/dag_analyse -> analyse_vragen).
+    Het eerste antwoord telt; daarna geeft elk verzoek 200 met al_beantwoord=true en het eerste antwoord.
+    404 = onbekende vraag, 410 = verlopen, 400 = waarde hoort niet bij de opties of id/waarde ontbreekt."""
+    if not _deel_sleutel_ok(request, sleutel):
+        return PlainTextResponse("Onjuiste deel-sleutel", status_code=401)
+    verzoek_id = _verzoek_id(request)
+    eerder = verzoek_antwoord(verzoek_id, "analyse_antwoord")
+    if eerder is not None:
+        return Response(eerder, media_type="application/json")
+    if not id.strip() or not waarde.strip():
+        return Response(json.dumps({"ok": False, "fout": "geef id en waarde"}), status_code=400, media_type="application/json")
+    status, body = analyse_vragen.beantwoord(id, waarde, date.today())
+    tekst = json.dumps(body, ensure_ascii=False)
+    if status == 200:
+        bewaar_verzoek(verzoek_id, "analyse_antwoord", tekst)
+    return Response(tekst, status_code=status, media_type="application/json")
 
 
 @app.get("/api/deel_info")
