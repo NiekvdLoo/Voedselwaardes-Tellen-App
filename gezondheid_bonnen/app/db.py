@@ -96,6 +96,21 @@ def init_db() -> None:
                 tijd TEXT NOT NULL DEFAULT (datetime('now')),
                 PRIMARY KEY (verzoek_id, soort)
             );
+
+            -- 0.5.40: gerichte vragen van de wekelijkse analyse (Antigravity) voor Home-Hub; eerste antwoord telt
+            CREATE TABLE IF NOT EXISTS analyse_vragen (
+                id TEXT PRIMARY KEY,
+                vraag TEXT NOT NULL,
+                reden TEXT NOT NULL DEFAULT '',
+                onderwerp_json TEXT NOT NULL DEFAULT '{}',
+                opties_json TEXT NOT NULL DEFAULT '[]',
+                gesteld TEXT NOT NULL DEFAULT '',
+                geldig_tot TEXT NOT NULL DEFAULT '',
+                antwoord TEXT NOT NULL DEFAULT '',
+                antwoord_op TEXT NOT NULL DEFAULT '',
+                bron TEXT NOT NULL DEFAULT 'antigravity',
+                verwerkt_op TEXT NOT NULL DEFAULT ''
+            );
             """
         )
         b_cols = {r["name"] for r in conn.execute("PRAGMA table_info(bonnen)").fetchall()}

@@ -18,7 +18,7 @@ import time
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import analyse, geheugen
+from . import analyse, analyse_vragen, geheugen
 from .db import FOTOS_DIR, UPLOADS_DIR, categorie_norm, get_conn, get_instelling, set_instelling
 
 log = logging.getLogger("brievenbus")
@@ -70,7 +70,15 @@ UITLEG = (
     "regels_aanpassen kan ook \"dagen\" zetten (hoe lang een product meegaat). "
     "analyse.json in deze map = read-only overzicht van 8 weken (inname per dag en week, per categorie en productgroep, "
     "duur per productgroep, grootste kcal-dragers, nog te plannen, kwaliteit, voorraad); de app schrijft hem bij het "
-    'opstarten en elke dag opnieuw, of meteen met {"analyse": {}}.'
+    'opstarten en elke dag opnieuw, of meteen met {"analyse": {}}. '
+    "Gerichte vragen aan Niek (komen via Home-Hub bij hem, hoogstens 4 open tegelijk, een bestaand id wordt niet "
+    'opnieuw gesteld): {"analyse_vragen": [{"id": "2026-W52-snack", "vraag": "..", "reden": "..", "onderwerp": '
+    '{"soort": "productgroep", "waarde": "Chips"}, "opties": [{"waarde": "klopt", "label": "Klopt"}, {"waarde": "fout", '
+    '"label": "Klopt niet"}], "geldig_tot": "JJJJ-MM-DD"}]} (id: letters, cijfers, _ . : -; 2 tot 4 unieke opties; '
+    "waarde: letters, cijfers, _ . -; geldig_tot vandaag tot 60 dagen vooruit). analyse_vragen_open = nog open; "
+    "analyse_antwoorden = beantwoord en nog niet verwerkt (blijven 28 dagen staan). De app doet zelf niets met een "
+    "antwoord: verwerk het (bijv. bon_gecontroleerd of regels_aanpassen) en meld daarna "
+    '{"analyse_antwoorden_verwerkt": {"ids": [..]}}.'
 )
 
 
@@ -186,6 +194,8 @@ def maak_lijst() -> Dict[str, Any]:
         "bonnen_controleren": bonnen_controleren(),
         "productgroep_leeg": [x for x in geheugen.zonder_productgroep() if x["id"] not in {p["id"] for p in lijst}][:40],
         "wacht_op_niek": [{"id": pid, **v, "naam": (geheugen.product(pid) or {}).get("naam", "")} for pid, v in vragen.items()],
+        "analyse_vragen_open": analyse_vragen.open_vragen(),  # 0.5.40
+        "analyse_antwoorden": analyse_vragen.antwoorden(),
     }
 
 
@@ -763,6 +773,11 @@ def _verwerk_antwoord(data: Dict[str, Any]) -> Dict[str, Any]:
         speciaal["maaltijdfoto"] = maaltijdfoto(data["maaltijdfoto"])
     if isinstance(data.get("maaltijd_aanpassen"), list):
         speciaal["maaltijd_aanpassen"] = maaltijd_aanpassen(data["maaltijd_aanpassen"])
+    if "analyse_vragen" in data:
+        # 0.5.40: gerichte vragen van de wekelijkse analyse voor Home-Hub
+        speciaal["analyse_vragen"] = analyse_vragen.stel(data["analyse_vragen"])
+    if "analyse_antwoorden_verwerkt" in data:
+        speciaal["analyse_antwoorden_verwerkt"] = analyse_vragen.markeer_verwerkt(data["analyse_antwoorden_verwerkt"])
     if isinstance(data.get("analyse"), dict):
         # 0.5.38: analyse.json nu opnieuw schrijven (bijv. na correcties in dezelfde ronde)
         analyse.schrijf(MAP, _schrijf_atomisch)

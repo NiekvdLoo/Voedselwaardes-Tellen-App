@@ -8,7 +8,7 @@ import json
 from datetime import date, timedelta
 from typing import Any, Dict, List
 
-from . import voorraadvragen
+from . import analyse_vragen, voorraadvragen
 from .db import get_conn, get_instelling, set_instelling
 from .duur import _inname_voor_dag, _laad_regels_met_bon, voorraad
 
@@ -37,6 +37,8 @@ def voor_dag(vandaag: date) -> Dict[str, Any]:
         set_instelling(_sleutel(vandaag), json.dumps(analyse))
     alle = voorraadvragen.antwoorden()
     analyse["vragen"] = [v for v in analyse.get("vragen", []) if not voorraadvragen.geblokkeerd(v["regel_id"], vandaag, alle)]
+    # 0.5.40: vragen van de wekelijkse analyse, altijd actueel (niet uit de bewaarde dag-analyse)
+    analyse["analyse_vragen"] = analyse_vragen.open_vragen(vandaag)
     return analyse
 
 
