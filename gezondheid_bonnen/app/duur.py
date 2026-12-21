@@ -339,7 +339,8 @@ def geleerde_duren(rijen: List[Dict[str, Any]], vanaf: Optional[date] = None) ->
                     uitleg += f"; begint op {start.strftime('%d-%m')}, als de vorige op is"
                 uitkomst[r["id"]] = {"dagen": dagen, "bron": "eigen" if d in vast else "geleerd", "uitleg": uitleg,
                                      "start": start.isoformat() if start > d else None,
-                                     "metingen": len(gemeten), "spreiding": _spreiding(gemeten)}
+                                     "metingen": len(gemeten), "spreiding": _spreiding(gemeten),
+                                     "verbruik_g_dag": round(verbruik, 1)}  # 0.5.38: voor analyse.json
             if d in vast:
                 # vastgezette regels: alleen hun begindatum kan doorschuiven
                 for r in per_dag[d]:
@@ -347,7 +348,8 @@ def geleerde_duren(rijen: List[Dict[str, Any]], vanaf: Optional[date] = None) ->
                         uitkomst[r["id"]] = {"dagen": dagen, "bron": "eigen",
                                              "uitleg": f"door jou vastgezet; begint op {start.strftime('%d-%m')}, als de vorige op is",
                                              "start": start.isoformat(),
-                                             "metingen": len(gemeten), "spreiding": _spreiding(gemeten)}
+                                             "metingen": len(gemeten), "spreiding": _spreiding(gemeten),
+                                             "verbruik_g_dag": round(verbruik, 1)}
     return uitkomst
 
 

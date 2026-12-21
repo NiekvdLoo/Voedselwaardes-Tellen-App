@@ -18,7 +18,7 @@ import time
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List
 
-from . import geheugen
+from . import analyse, geheugen
 from .db import FOTOS_DIR, UPLOADS_DIR, categorie_norm, get_conn, get_instelling, set_instelling
 
 log = logging.getLogger("brievenbus")
@@ -65,7 +65,10 @@ UITLEG = (
     '"naam_voluit": "..", "generiek": "..", "aantal": 2, "bedrag": 6.38, "gewicht_per_stuk_g": 1000}}. '
     'Daarna altijd: {"bon_gecontroleerd": {"bon_id": .., "totaal": 40.36, "opmerking": ".."}} (totaal = het bedrag '
     "incl. btw dat op de bon staat; de bon gaat dan van de lijst; optioneel ook \"winkel\" en \"datum\"). "
-    "regels_aanpassen kan ook \"dagen\" zetten (hoe lang een product meegaat)."
+    "regels_aanpassen kan ook \"dagen\" zetten (hoe lang een product meegaat). "
+    "analyse.json in deze map = read-only overzicht van 8 weken (inname per dag en week, per categorie en productgroep, "
+    "duur per productgroep, grootste kcal-dragers, nog te plannen, kwaliteit, voorraad); de app schrijft hem bij het "
+    'opstarten en elke dag opnieuw, of meteen met {"analyse": {}}.'
 )
 
 
@@ -724,6 +727,10 @@ def _verwerk_antwoord(data: Dict[str, Any]) -> Dict[str, Any]:
         speciaal["maaltijdfoto"] = maaltijdfoto(data["maaltijdfoto"])
     if isinstance(data.get("maaltijd_aanpassen"), list):
         speciaal["maaltijd_aanpassen"] = maaltijd_aanpassen(data["maaltijd_aanpassen"])
+    if isinstance(data.get("analyse"), dict):
+        # 0.5.38: analyse.json nu opnieuw schrijven (bijv. na correcties in dezelfde ronde)
+        analyse.schrijf(MAP, _schrijf_atomisch)
+        speciaal["analyse"] = {"geschreven": analyse.BESTAND}
     if speciaal and "producten" not in data and "blauwe_regels_0511" not in data:
         return speciaal
     if isinstance(data.get("blauwe_regels_0511"), dict):
@@ -814,6 +821,12 @@ def ronde() -> None:
     blauw_naar_groen_eenmalig()
     sync_gecontroleerde_regels()
     _schrijf_atomisch(os.path.join(MAP, "te_controleren.json"), maak_lijst())
+    try:
+        # 0.5.38: bij de eerste ronde na het opstarten en daarna één keer per dag
+        if analyse.schrijf_indien_nodig(MAP, _schrijf_atomisch):
+            log.info("analyse.json geschreven")
+    except Exception as e:  # de analyse mag de brievenbus nooit stilleggen
+        log.warning("analyse.json niet geschreven: %s", e)
 
 
 def _lus() -> None:
