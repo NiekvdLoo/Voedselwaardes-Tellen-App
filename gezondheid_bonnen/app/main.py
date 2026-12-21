@@ -29,7 +29,7 @@ log = logging.getLogger("bonnen")
 # eigen informatieregels (brievenbus, geheugen) ook in de app-log, naast die van uvicorn
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-VERSIE = "0.5.32"
+VERSIE = "0.5.33"
 app = FastAPI(title="Voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
@@ -833,6 +833,22 @@ def api_patch_regel(regel_id: int, body: RegelPatch) -> Dict[str, Any]:
     return {"ok": True, "status": nieuwe_status, "product_id": pid}
 
 
+class Ingevroren(BaseModel):
+    ingevroren: bool
+
+
+@app.post("/api/regel/{regel_id}/ingevroren")
+def api_regel_ingevroren(regel_id: int, body: Ingevroren) -> Dict[str, Any]:
+    """0.5.33: aankoop in de vriezer gelegd (of toch niet). Zolang hij in de vriezer ligt staat de klok stil
+    (hoogstens 90 dagen) en geldt de houdbaarheid van het product niet."""
+    op = date.today().isoformat() if body.ingevroren else ""
+    with get_conn() as conn:
+        if not conn.execute("UPDATE regels SET ingevroren_op = ? WHERE id = ?", (op, regel_id)).rowcount:
+            raise HTTPException(status_code=404, detail="Regel niet gevonden")
+    trigger_push()
+    return {"ok": True, "ingevroren_op": op}
+
+
 class BevestigProduct(BaseModel):
     klopt: bool
     product_id: Optional[int] = None
@@ -878,7 +894,7 @@ def api_regel_off(regel_id: int) -> Dict[str, Any]:
     hit = zoek_off(row["naam"], ean=row["ean"])
     if not hit:
         raise HTTPException(status_code=404, detail="Geen product gevonden in Open Food Facts")
-    macro, status, gevonden_ean = hit
+    macro, status, gevonden_ean, meta = hit
     reden = "" if status == "ok" else "geen NEVO-match"
     with get_conn() as conn:
         conn.execute(
@@ -896,6 +912,9 @@ def api_regel_off(regel_id: int) -> Dict[str, Any]:
     if row["product_id"]:
         bron = "barcode" if (status == "ok" and (gevonden_ean or row["ean"])) else "ai_nuc"
         geheugen.werk_bij(row["product_id"], dict(macro), bron)
+        if status == "ok":
+            # 0.5.33: barcode (als die nog ontbreekt) en Nutri-Score/ingrediënten bij het product bewaren
+            geheugen.zet_off_info(row["product_id"], gevonden_ean or row["ean"], meta)
     trigger_push()
     return {"ok": True, "macro": macro, "status": status}
 
@@ -1026,7 +1045,7 @@ class ProductPut(BaseModel):
 def api_put_product(pid: int, body: ProductPut) -> Dict[str, Any]:
     _product_of_404(pid)
     toegestaan = {"naam", "merk", "winkel", "categorie", "subcategorie", "soort", "gewicht_g", "portie_g",
-                  "portie_tekst", "deel_pct", "ean", "artikelcode", "basis_id", *MACRO_VELDEN}
+                  "portie_tekst", "deel_pct", "ean", "artikelcode", "basis_id", "houdbaar_dagen", *MACRO_VELDEN}
     velden = {k: v for k, v in body.velden.items() if k in toegestaan}
     gewijzigd = geheugen.werk_bij(pid, velden, "hand", forceer=True)
     macro = {k: velden[k] for k in MACRO_VELDEN if k in velden}

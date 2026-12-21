@@ -340,6 +340,7 @@
         <button class="btn" id="opsl">Opslaan</button>
         <button class="btn sec2" id="off">Zoek in OFF</button>
         <button class="btn sec2" id="uit">${r.uit ? "Toch meetellen" : "Niet voor mij"}</button>
+        ${r.hand_toegevoegd ? "" : `<button class="btn sec2" id="vries">${r.ingevroren_op ? "Uit de vriezer" : "Ingevroren"}</button>`}
         <button class="btn sec2" id="weg" style="color:var(--or)">Verwijderen</button>
       </div>`;
     updateEditorResultaat(r);
@@ -665,6 +666,12 @@
         body: JSON.stringify(body),
       });
       toast($("f_leer").checked ? "Opgeslagen en onthouden" : "Opgeslagen");
+      await laadAlles();
+    } else if (t.id === "vries") {
+      await api(`api/regel/${r.id}/ingevroren`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ingevroren: !r.ingevroren_op }),
+      });
+      toast(r.ingevroren_op ? "Uit de vriezer: de duur loopt weer gewoon" : "Ingevroren: de klok staat stil (hoogstens 90 dagen)");
       await laadAlles();
     } else if (t.id === "weg") {
       if (t.dataset.zeker !== "1") { t.dataset.zeker = "1"; t.textContent = "Zeker? Tik nogmaals"; setTimeout(() => { if (t.isConnected) { t.dataset.zeker = ""; t.textContent = "Verwijderen"; } }, 4000); return; }

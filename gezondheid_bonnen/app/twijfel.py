@@ -37,5 +37,7 @@ def vragen_waard(r: Dict[str, Any], standaard_deel: float) -> bool:
     """True als deze regel in de app als twijfel voorgelegd moet worden."""
     if r.get("status") != "gok" or r.get("uit") or not echte_twijfel(str(r.get("reden") or "")):
         return False
+    if effectief_deel(r, standaard_deel) <= 0:
+        return False  # 0.5.33: jouw deel 0 % (eet je niet) wordt nooit gevraagd
     drempel = MIN_KCAL_MAALTIJD if r.get("hand_toegevoegd") else MIN_KCAL_BON
     return kcal_impact(r, standaard_deel) >= drempel

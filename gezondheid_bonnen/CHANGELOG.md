@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.5.33
+- **Jouw deel 0 % wordt nooit meer gevraagd.** Producten of bonregels met "Mijn deel" 0 % vallen nu expliciet buiten alle vragen: zowel "Is X op?" als de bontwijfel ("Klopt / Anders").
+- **Voorraad alleen over jouw deel.** Regels met 0 % tellen niet meer mee in de voorraad. Ze staan dus ook niet meer bij "bijna op" in de dag-analyse, en voorraad-kcal en `dagen_genoeg` gaan alleen over wat jij eet.
+- **Oudere voorraad die nog loopt.** JARVIS mag nu ook vragen naar een aankoop die minstens 7 dagen oud is en meer dan de helft van zijn verwachte duur achter zich heeft, als het ritme nog onzeker is. Ze worden gerangschikt op onzekerheid × de resterende kcal van jouw deel, met de reden erbij (aanleiding `actief`). Ze komen na de einddatum- en trendvragen. Het blijft bij hoogstens 2 vragen per dag.
+- **Houdbaarheid (optioneel).** Bij een product kun je "Houdbaar (dagen)" invullen. Een aankoop gaat dan nooit langer mee dan dat. Een variant zonder eigen houdbaarheid neemt die van het basisproduct over.
+- **Ingevroren.** Bij een bonregel staat de knop "Ingevroren". Vanaf die dag geldt de houdbaarheid niet meer en staat de klok stil: elke dag in de vriezer schuift de einddatum een dag op, hoogstens 90 dagen. Een ingevroren aankoop wordt niet gevraagd en niet als "bijna op" gemeld. Met "Uit de vriezer" draai je het terug. Een door jou vastgezette duur blijft altijd staan.
+- **Bonnamen koppelen beter en voorzichtiger.**
+  - Elke bonnaam krijgt een genormaliseerde sleutel: zonder prijs, aantal ("2 x") en leestekens, met de inhoud gelijk geschreven ("1,5 L" wordt "1.5l"). Bestaande bonnamen krijgen hem bij de update.
+  - Dezelfde regel na normalisatie is een gewone treffer uit het geheugen. Die gaat dus ook niet meer naar de lokale AI.
+  - Bijna gelijke regels (alleen binnen dezelfde winkel, rapidfuzz `token_sort_ratio`):
+    - vanaf 92 en minstens 5 punten beter dan het op één na beste product: zeker. De bonnaam wordt meteen onthouden;
+    - van 85 tot 92: twijfel ("lijkt op …, klopt dat?");
+    - daaronder: geen koppeling.
+  - Verschilt een getal (inhoud, vet %, 48+), dan wordt het nooit een fuzzy-koppeling.
+- **Open Food Facts.**
+  - Bij een duidelijke match of een controle ("Zoek in OFF") wordt de barcode bij de variant bewaard, als die nog leeg is en geen ander product hem al heeft.
+  - De Nutri-Score en de ingrediënten (ingekort tot 500 tekens) komen mee als metadata, voor latere variatie-inzichten. Ze tellen nergens mee en staan bij het product.
+- Tests voor alle punten hierboven (24 nieuwe).
+
 ## 0.5.32
 - **Mijn deel per product werkt nu echt.** "Mijn deel standaard (%)" bij een product werd wel opgeslagen, maar telde nergens mee: elke bonregel viel terug op 50 %. Nu geldt: deel van de regel zelf, dan 100 % voor maaltijden, dan het deel van het product (variant, anders basisproduct), dan de algemene standaard. 0 % blijft 0 % (voor producten die alleen iemand anders eet).
 - **Snellere bonnen.** Regels die al in het productgeheugen staan (bonnaam bij deze winkel), kortingen en onthouden non-food gaan niet meer naar de lokale AI; alleen de onbekende regels. Een bekende regel direct naast een aantalregel ("2 x 3,19") blijft bij de lokale AI, zodat aantal en bedrag goed gekoppeld blijven. De totaalcheck loopt altijd over de hele bon. Staat alles al in het geheugen (en is de datum bekend), dan is er helemaal geen AI nodig. Geldt voor digitale bonnen; bonfoto's lopen nog via het beeldmodel.

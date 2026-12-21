@@ -112,6 +112,9 @@ def init_db() -> None:
         if "dagen_vast" not in r_cols:
             # 0.5.24: door Niek zelf vastgezette duur; gaat voor op de gemeten duur
             conn.execute("ALTER TABLE regels ADD COLUMN dagen_vast INTEGER NOT NULL DEFAULT 0")
+        if "ingevroren_op" not in r_cols:
+            # 0.5.33: datum waarop je deze aankoop invroor ('' = niet ingevroren)
+            conn.execute("ALTER TABLE regels ADD COLUMN ingevroren_op TEXT NOT NULL DEFAULT ''")
 
         conn.execute(
             "INSERT OR IGNORE INTO instellingen (sleutel, waarde) VALUES ('standaard_deel_pct', '50')"

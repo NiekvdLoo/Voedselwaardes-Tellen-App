@@ -87,6 +87,37 @@ LEREN_VANAF_STANDAARD = "2026-12-06"  # vanaf deze datum staan (volgens Niek) al
 LEREN_MAX_VERS = 14
 LEREN_MAX_HOUDBAAR = 180
 
+# 0.5.33: bewaren. Een product kan een houdbaarheid hebben (dagen); die begrenst de duur van een aankoop.
+# Ingevroren (regels.ingevroren_op) vervalt die grens en staat de klok stil: elke dag in de vriezer schuift de
+# einddatum een dag op, hoogstens VRIEZER_MAX dagen. Een door jou vastgezette duur blijft altijd staan.
+VRIEZER_MAX = 90
+
+
+def dagen_in_vriezer(r: Dict[str, Any], vandaag: Optional[date] = None) -> int:
+    """Hoeveel dagen deze aankoop tot nu toe in de vriezer telt (0 als hij niet is ingevroren), hoogstens VRIEZER_MAX."""
+    op = _parse_datum(str(r.get("ingevroren_op") or ""))
+    if not op:
+        return 0
+    return max(0, min(VRIEZER_MAX, ((vandaag or date.today()) - op).days))
+
+
+def in_vriezer(r: Dict[str, Any], vandaag: Optional[date] = None) -> bool:
+    """Ligt deze aankoop nog in de (gepauzeerde) vriezer? Na VRIEZER_MAX dagen loopt de klok weer."""
+    op = _parse_datum(str(r.get("ingevroren_op") or ""))
+    return bool(op) and ((vandaag or date.today()) - op).days < VRIEZER_MAX
+
+
+def pas_bewaren_toe(r: Dict[str, Any], dagen: int, vandaag: Optional[date] = None) -> int:
+    """Houdbaarheid en vriezer op een duur toepassen (niet bij een vastgezette duur of een maaltijd)."""
+    if r.get("dagen_vast") or r.get("hand_toegevoegd"):
+        return dagen
+    if r.get("ingevroren_op"):
+        return dagen + dagen_in_vriezer(r, vandaag)
+    houdbaar = int(r.get("houdbaar_dagen") or 0)
+    if houdbaar > 0:
+        return max(1, min(dagen, houdbaar))
+    return dagen
+
 
 def _leren_vanaf() -> Optional[date]:
     try:
@@ -271,6 +302,12 @@ def dagen_uitleg(rijen: List[Dict[str, Any]]) -> Dict[int, Dict[str, Any]]:
                         "wordt gemeten zodra je deze productgroep opnieuw koopt" if meetbaar
                         else f"standaard voor {r.get('categorie') or 'deze categorie'}"}
         uit[rid]["dagen"] = duren.get(rid, 7)
+        if not r.get("dagen_vast") and not r.get("hand_toegevoegd"):
+            if r.get("ingevroren_op"):
+                uit[rid]["uitleg"] += (f"; ingevroren op {r['ingevroren_op']}, de klok staat "
+                                       f"{_dag_tekst(dagen_in_vriezer(r))} stil (hoogstens {VRIEZER_MAX})")
+            elif r.get("houdbaar_dagen"):
+                uit[rid]["uitleg"] += f"; hoogstens {_dag_tekst(int(r['houdbaar_dagen']))} houdbaar"
     return uit
 
 
@@ -291,6 +328,7 @@ def effectieve_dagen_map(rijen: List[Dict[str, Any]], geleerd: Optional[Dict[int
             result[rid] = verse.get(rid, VERSE_MAX[r["categorie"]])
         else:
             result[rid] = standaardduur(r["categorie"], float(r.get("gewicht_g") or 0))
+        result[rid] = pas_bewaren_toe(r, result[rid])
     return result
 
 
@@ -311,7 +349,9 @@ def effectief_deel(r: Dict[str, Any], standaard_deel: float) -> float:
 
 
 # deel van het product in SQL (variant gaat voor op basis); COALESCE laat 0 staan, alleen NULL valt door
-PRODUCT_DEEL_SQL = "COALESCE(p.deel_pct, pb.deel_pct) AS product_deel_pct"
+# 0.5.33: ook de houdbaarheid van het product (variant gaat voor, 0 of leeg = basisproduct)
+PRODUCT_DEEL_SQL = ("COALESCE(p.deel_pct, pb.deel_pct) AS product_deel_pct, "
+                    "COALESCE(NULLIF(p.houdbaar_dagen, 0), pb.houdbaar_dagen) AS houdbaar_dagen")
 
 
 def _laad_regels_met_bon() -> Tuple[List[Dict[str, Any]], Dict[int, int], float]:
@@ -388,6 +428,7 @@ def voorraad(
     verdeeld over zijn duur vanaf _start (of de bondatum). Vandaag telt als
     gegeten. Doorgeschoven voorraad (start na vandaag) telt volledig mee.
     Met de hand toegevoegde regels zijn al gegeten en tellen niet mee.
+    Jouw deel 0 % telt nooit mee (0.5.33), zodat voorraad-kcal en dagen_genoeg alleen over jouw deel gaan.
     """
     som = {k: 0.0 for k in VOORRAAD_MACROS}
     producten: List[Dict[str, Any]] = []
@@ -406,6 +447,8 @@ def voorraad(
         if over <= 0:
             continue
         deel = effectief_deel(r, standaard_deel) / 100.0
+        if deel <= 0:
+            continue  # 0.5.33: jouw deel 0 % hoort niet bij jouw voorraad (ook niet bij "bijna op")
         factor = (r["gewicht_g"] / 100.0) * deel * over / dagen
         for k in som:
             som[k] += (r.get(k) or 0.0) * factor
@@ -413,6 +456,7 @@ def voorraad(
             "naam": r.get("naam") or "",
             "dagen_over": over,
             "kcal": round((r.get("kcal") or 0.0) * factor),
+            "ingevroren": in_vriezer(r, vandaag),
         })
     producten.sort(key=lambda p: p["kcal"], reverse=True)
     return {
