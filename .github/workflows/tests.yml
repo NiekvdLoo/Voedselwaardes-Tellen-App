@@ -18,5 +18,7 @@ jobs:
           python-version: "3.12"
       - name: Pakketten installeren
         run: pip install -r tests/requirements.txt
+      - name: Chromium voor de Playwright-check
+        run: python -m playwright install --with-deps chromium
       - name: pytest
         run: python -m pytest -q tests

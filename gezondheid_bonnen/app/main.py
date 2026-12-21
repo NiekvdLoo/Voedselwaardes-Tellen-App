@@ -17,7 +17,7 @@ from pydantic import BaseModel
 
 from . import geheugen
 from .db import (
-    FOTOS_DIR, UPLOADS_DIR, bewaar_verzoek, get_conn, get_instelling, init_db, set_instelling, verzoek_antwoord,
+    FOTOS_DIR, UPLOADS_DIR, bewaar_verzoek, categorie_norm, get_conn, get_instelling, init_db, set_instelling, verzoek_antwoord,
 )
 from .duur import PRODUCT_DEEL_SQL, dag_detail, dagen_uitleg, effectief_deel, effectieve_dagen_map, weekoverzicht
 from .ha_push import lees_state, start_ha_push_loop, trigger_push
@@ -29,7 +29,7 @@ log = logging.getLogger("bonnen")
 # eigen informatieregels (brievenbus, geheugen) ook in de app-log, naast die van uvicorn
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-VERSIE = "0.5.34"
+VERSIE = "0.5.35"
 app = FastAPI(title="Voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
@@ -778,6 +778,9 @@ def api_patch_regel(regel_id: int, body: RegelPatch) -> Dict[str, Any]:
             raise HTTPException(status_code=404, detail="Regel niet gevonden")
     r = dict(row)
     data = body.model_dump(exclude_unset=True)
+    if "categorie" in data:
+        # 0.5.35: vaste spelling; een onbekende waarde laat de bestaande categorie staan (nooit stil "Zuivel")
+        data["categorie"] = categorie_norm(data["categorie"]) or r.get("categorie") or "Droog"
     leer = bool(data.pop("voor_volgende_keer", True))
     vastzetten = bool(data.pop("dagen_vast", False)) and bool(data.get("dagen"))
 

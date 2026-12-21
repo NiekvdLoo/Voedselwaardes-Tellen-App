@@ -4,6 +4,12 @@
     "Droog", "Beleg", "Suiker/meel/olie", "Kruiden", "Kruidenmix",
     "Sauzen", "Snack", "Drinken", "Maaltijd"
   ];
+  // 0.5.35: de dropdown toont altijd de echte categorie. Een spelling die niet in CATS staat ("Maaltijden") viel
+  // eerst terug op de eerste optie (Zuivel) en werd zo bij Opslaan overschreven; nu staat hij er gewoon bij.
+  const catOpties = (huidig) => {
+    const opties = huidig && !CATS.includes(huidig) ? [...CATS, huidig] : CATS;
+    return opties.map((c) => `<option${c === huidig ? " selected" : ""}>${esc(c)}</option>`).join("");
+  };
   const KL = { ok: "var(--gr-dot)", gok: "var(--or-dot)", hand: "var(--acc)" };
   const $ = (id) => document.getElementById(id);
   const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
@@ -266,7 +272,7 @@
             <td class="n hide-s">${r.gewicht_g ? nf(r.gewicht_g) + " g" : "–"}</td>
             <td class="n">${nf(totMacro(r, "kcal"))}</td>
             <td class="n hide-s">${nf(totMacro(r, "eiwit"))} / ${nf(totMacro(r, "kh"))} / ${nf(totMacro(r, "vet"))}</td>
-            <td class="n">${r.hand_toegevoegd ? "portie " : ""}${nf(r.effectief_deel_pct)} %</td>
+            <td class="n"><button class="deelknop" data-dl="${r.id}" aria-haspopup="menu" title="Deel snel aanpassen">${r.hand_toegevoegd ? "portie " : ""}${nf(r.effectief_deel_pct)} %</button></td>
           </tr>`).join("")}</tbody></table>` : ""}
         ${isO && (b.niet_meegeteld || []).length ? `<details class="nmt"><summary>Niet meegeteld (${b.niet_meegeteld.length})</summary>
           ${b.niet_meegeteld.map((x, i) => `<div class="nmt-rij"><span>${esc(x.naam)}</span><span class="num">€ ${nf(x.bedrag, 2)}</span>
@@ -293,6 +299,7 @@
   function renderEditor() {
     const hit = vindRegel(state.selRegelId);
     if (!hit) {
+      $("ed").classList.remove("blad", "open");
       $("ed").innerHTML = `<h2>Kies een regel</h2><p class="sub">Klik op een productregel om te bekijken of aan te passen.</p>`;
       return;
     }
@@ -305,9 +312,11 @@
     const HERK = { geheugen: "uit je productgeheugen", geheugen_fuzzy: "bijna gelijke bonnaam", nieuw: "nieuw, door de AI ingeschat",
       sjabloon: "vaste maaltijd", barcode: "barcode", etiket: "etiketfoto", hand: "door jou ingevuld", ai: "door de AI ingeschat",
       antigravity: "nagekeken door Antigravity" };
+    $("ed").classList.add("blad");
     $("ed").innerHTML = `
+      <div class="edk"><div>
       <div class="sub">${esc(bon.winkel)} · ${esc(bon.datum)} · bron: ${esc(r.voedingsbron)}${r.herkomst ? " · " + esc(HERK[r.herkomst] || r.herkomst) : ""}</div>
-      <h2>${esc(r.naam)}</h2>
+      <h2>${esc(r.naam)}</h2></div><button class="x" id="edX" aria-label="Sluiten">×</button></div>
       ${r.bonnaam && r.bonnaam !== r.naam ? `<div class="sub">Op de bon: <code>${esc(r.bonnaam)}</code></div>` : ""}
       ${r.herkomst === "geheugen_fuzzy" && r.status === "gok" ? `<div class="vraag">${esc(r.reden)}
           <div class="acts"><button class="btn klein" id="fzJa">Ja, klopt</button><button class="btn sec2 klein" id="fzNee">Nee, ander product</button></div></div>`
@@ -327,7 +336,7 @@
         <label>Barcode (EAN)<input id="f_ean" inputmode="numeric" value="${esc(r.ean)}" placeholder="scan of typ"></label>
         <label>Artikelcode<input id="f_a" value="${esc(r.artikelcode)}"></label>
         <label>Gewicht (g)<input id="f_g" type="number" step="1" inputmode="decimal" value="${r.gewicht_g}"></label>
-        <label>Categorie<select id="f_c">${CATS.map((c) => `<option${c === r.categorie ? " selected" : ""}>${c}</option>`).join("")}</select></label>
+        <label>Categorie<select id="f_c">${catOpties(r.categorie)}</select></label>
         <label>${r.hand_toegevoegd ? "Portie gegeten (%)" : "Mijn deel (%)"}<input id="f_d" type="number" min="0" max="100" step="5" value="${r.effectief_deel_pct}"></label>
         <label>Gaat mee (dagen)<input id="f_dur" type="number" min="1" value="${r.effectieve_dagen}"></label>
         ${r.dagen_uitleg ? `<div class="sub full">Gaat mee: ${esc(r.dagen_uitleg)}</div>` : ""}
@@ -336,7 +345,7 @@
       <div class="fg">${velden.map(([k, lbl]) => `<label>${lbl}<input data-k="${k}" type="number" step="0.1" inputmode="decimal" value="${r[k]}"></label>`).join("")}</div>
       <label class="check"><input type="checkbox" id="f_leer" checked>Onthoud dit voor de volgende keer (ook het gewicht)</label>
       <div class="res" id="res"></div>
-      <div class="acts">
+      <div class="acts plak">
         <button class="btn" id="opsl">Opslaan</button>
         <button class="btn sec2" id="off">Zoek in OFF</button>
         <button class="btn sec2" id="uit">${r.uit ? "Toch meetellen" : "Niet voor mij"}</button>
@@ -344,6 +353,33 @@
         <button class="btn sec2" id="weg" style="color:var(--or)">Verwijderen</button>
       </div>`;
     updateEditorResultaat(r);
+  }
+
+  // 0.5.35: paneel openen. Breed: lijst en paneel samen in beeld, paneel bovenaan. Smal: bottom-sheet.
+  function openEditor() {
+    const ed = $("ed");
+    ed.scrollTop = 0;
+    ed.classList.add("open");
+    if (matchMedia("(min-width: 861px)").matches) {
+      const boven = ed.parentElement.getBoundingClientRect().top;
+      if (boven > 12) window.scrollBy(0, boven - 12);
+    }
+  }
+
+  // ---- 0.5.35: Deel snel schakelen vanuit de bonregel ----
+  function sluitDeelPop() { const p = $("deelPop"); if (p) p.remove(); }
+  function openDeelPop(knop) {
+    sluitDeelPop();
+    const pop = document.createElement("div");
+    pop.id = "deelPop";
+    pop.className = "deelpop";
+    pop.setAttribute("role", "menu");
+    pop.innerHTML = [0, 50, 100].map((v) => `<button role="menuitem" data-dlv="${v}" data-dlr="${knop.dataset.dl}">${v} %</button>`).join("");
+    document.body.appendChild(pop);
+    const r = knop.getBoundingClientRect();
+    pop.style.top = `${window.scrollY + r.bottom + 4}px`;
+    pop.style.left = `${Math.max(8, window.scrollX + r.right - pop.offsetWidth)}px`;
+    pop.querySelector("button").focus();
   }
 
   function updateEditorResultaat(r) {
@@ -456,6 +492,32 @@
 
   document.addEventListener("click", async (ev) => {
     const t = ev.target;
+    // 0.5.35: Deel snel schakelen; klikken op Deel opent niet ook de regel
+    const dlv = t.closest("[data-dlv]");
+    if (dlv) {
+      ev.stopPropagation();
+      sluitDeelPop();
+      try {
+        await api(`api/regel/${Number(dlv.dataset.dlr)}`, {
+          method: "PATCH", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ deel_pct: Number(dlv.dataset.dlv) }),
+        });
+        toast(`Deel ${dlv.dataset.dlv} % opgeslagen`);
+        await laadAlles();
+      } catch (e) { toast(e.message); }
+      return;
+    }
+    const dl = t.closest("[data-dl]");
+    if (dl) {
+      ev.stopPropagation();
+      const open = $("deelPop");
+      if (open && open.dataset.van === dl.dataset.dl) sluitDeelPop();
+      else { openDeelPop(dl); $("deelPop").dataset.van = dl.dataset.dl; }
+      return;
+    }
+    if (!t.closest("#deelPop")) sluitDeelPop();
+    if (t.id === "edX") { $("ed").classList.remove("open"); return; }
+    if (t.id === "weekKlap") { zetWeekDicht(!document.querySelector(".week").classList.contains("dicht")); return; }
     if (t.id === "deelToon" || t.id === "deelNieuw") {
       if (t.id === "deelNieuw" && t.dataset.zeker !== "1") { t.dataset.zeker = "1"; t.textContent = "Oude sleutel werkt dan niet meer. Tik nogmaals"; return; }
       try {
@@ -478,7 +540,7 @@
       state.selRegelId = Number(post.dataset.post);
       state.openBonnen.add(Number(post.dataset.pb));
       renderLijst(); renderEditor();
-      $("ed").scrollIntoView({ behavior: "smooth", block: "start" });
+      openEditor();
       return;
     }
     if (t.id === "naarProduct") { toonTab("producten"); window.BV.openProduct(Number(t.dataset.pid)); return; }
@@ -625,7 +687,7 @@
       state.selRegelId = Number(tr.dataset.r);
       renderLijst();
       renderEditor();
-      if (window.innerWidth < 860) $("ed").scrollIntoView({ behavior: "smooth" });
+      openEditor();
       return;
     }
     if (t.dataset.ms) {
@@ -764,8 +826,20 @@
       $("dlg").classList.remove("on");
       $("dlgBon").classList.remove("on");
       $("dlgSj").classList.remove("on");
+      $("ed").classList.remove("open");
+      sluitDeelPop();
     }
   });
+
+  // 0.5.35: week-samenvatting in- en uitklappen (onthouden op dit apparaat)
+  function zetWeekDicht(dicht) {
+    const w = document.querySelector(".week");
+    w.classList.toggle("dicht", dicht);
+    $("weekKlap").setAttribute("aria-expanded", String(!dicht));
+    $("weekKlap").textContent = dicht ? "Uitklappen ▾" : "Inklappen ▴";
+    try { localStorage.setItem("bv_week_dicht", dicht ? "1" : "0"); } catch (e) { /* privémodus */ }
+  }
+  try { zetWeekDicht(localStorage.getItem("bv_week_dicht") === "1"); } catch (e) { zetWeekDicht(false); }
 
   checkOpenActie();
   if (/\/producten\/?$/.test(location.pathname) || location.hash === "#producten") toonTab("producten");

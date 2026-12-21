@@ -365,3 +365,53 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .zoek:focus-v
   #paneP .ed:not(.blad) { display: none; }  /* "Kies een product" is op een telefoon niet nodig */
   #paneP .ed.blad { overscroll-behavior: contain; padding-bottom: 0; }
 }
+
+/* 0.5.35: Bonnen — net als Producten: los scrollende kolommen, vaste Opslaan-balk en bottom-sheet op smal scherm */
+#paneB .acts.plak {
+  position: sticky; bottom: 0; z-index: 2; margin: 14px -20px 0; padding: 12px 20px calc(14px + env(safe-area-inset-bottom));
+  background: var(--card); border-top: 1px solid var(--rule);
+}
+#paneB .edk { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+@media (min-width: 861px) {
+  #paneB .main {
+    position: sticky; top: 12px;
+    height: calc(100vh - 24px); height: calc(100dvh - 24px);
+    grid-template-rows: minmax(0, 1fr); align-items: stretch;
+  }
+  #paneB #lijst, #paneB .ed { overflow-y: auto; overscroll-behavior: contain; min-height: 0; }
+  #paneB #lijst { padding-right: 4px; }
+  #paneB .ed { position: static; padding-bottom: 0; }
+  #paneB .ed:not(:has(.plak)) { padding-bottom: 22px; }
+}
+@media (max-width: 860px) {
+  #paneB .ed:not(.blad) { display: none; }
+  #paneB .ed.blad { overscroll-behavior: contain; padding-bottom: 0; }
+}
+
+/* 0.5.35: week-samenvatting inklapbaar */
+.week { position: relative; }
+.weekklap {
+  position: absolute; top: 12px; right: 14px; border: 0; background: transparent; color: var(--mut);
+  font: inherit; font-size: 12.5px; padding: 6px 8px; border-radius: 10px; cursor: pointer;
+}
+.weekklap:hover, .weekklap:focus-visible { background: var(--vlak); color: var(--ink); }
+.week.dicht { grid-template-columns: minmax(0, 1fr); padding: 12px 20px; }
+.week.dicht #macros, .week.dicht .deel, .week.dicht #perdag { display: none; }
+.week.dicht .big { font-size: 24px; margin: 2px 0 0; }
+
+/* 0.5.35: Deel snel schakelen */
+.deelknop {
+  border: 0; background: transparent; color: inherit; font: inherit; font-variant-numeric: tabular-nums;
+  padding: 4px 6px; margin: -4px -6px; border-radius: 8px; cursor: pointer; text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.deelknop:hover, .deelknop:focus-visible { background: var(--acc-vlak); color: var(--acc-ink); }
+.deelpop {
+  position: absolute; z-index: 40; display: flex; gap: 4px; padding: 6px; background: var(--card);
+  border-radius: 14px; box-shadow: 0 6px 24px rgba(0, 0, 0, .18);
+}
+.deelpop button {
+  border: 0; background: var(--vlak); color: var(--ink); font: inherit; font-weight: 600; min-width: 56px;
+  min-height: 40px; border-radius: 10px; cursor: pointer;
+}
+.deelpop button:hover, .deelpop button:focus-visible { background: var(--acc-vlak); color: var(--acc-ink); }

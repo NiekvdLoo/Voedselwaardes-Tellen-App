@@ -5,3 +5,5 @@ pillow
 rapidfuzz
 httpx
 pytest
+uvicorn
+playwright
