@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.34
+- **Producten: lijst en detailpaneel los van elkaar.** Je hoeft niet meer langs de hele productenlijst naar beneden te scrollen om bij de details en Opslaan te komen.
+  - Breed scherm: de lijst en het detailpaneel zijn twee kolommen die elk binnen de schermhoogte scrollen. De kolomkoppen van de lijst blijven staan.
+  - Klik je een product aan, dan schuift de pagina zo dat beide kolommen helemaal in beeld zijn, en begint het paneel bovenaan.
+  - Smal scherm: het paneel opent als bottom-sheet over de lijst. Het lege "Kies een product"-blok onder de lijst is daar weg.
+  - Opslaan (met "Product verwijderen") staat altijd onderin het paneel, ook als het paneel lang is.
+- Verder werkt alles zoals in 0.5.33: houdbaarheid, Nutri-Score en ingrediënten, EAN en Mijn deel (ook 0 %).
+
 ## 0.5.33
 - **Jouw deel 0 % wordt nooit meer gevraagd.** Producten of bonregels met "Mijn deel" 0 % vallen nu expliciet buiten alle vragen: zowel "Is X op?" als de bontwijfel ("Klopt / Anders").
 - **Voorraad alleen over jouw deel.** Regels met 0 % tellen niet meer mee in de voorraad. Ze staan dus ook niet meer bij "bijna op" in de dag-analyse, en voorraad-kcal en `dagen_genoeg` gaan alleen over wat jij eet.

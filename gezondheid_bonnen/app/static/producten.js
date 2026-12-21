@@ -160,7 +160,7 @@
         ${k.length ? `<div class="sec">Merkvarianten (${k.length})</div><div class="bn">${k.map((v) => `<span data-pid="${v.id}" style="cursor:pointer" tabindex="0"><b style="width:auto">${esc(v.naam)}</b><code style="font-family:inherit">${herk(v)}</code><code style="flex:none">${f0(v.kcal)} kcal</code></span>`).join("")}</div>` : ""}
         ${(x.gebruikt_in || []).length ? `<div class="hist">Herkend in jouw vaste maaltijden: <b>${x.gebruikt_in.map(esc).join(", ")}</b></div>` : ""}
         ${x.keer_gegeten ? `<div class="hist">${x.keer_gegeten}× gegeten (zelf ingevoerd)</div>` : ""}
-        <div class="acts"><button class="btn" id="pSave">Opslaan</button>${x.dubbel_met ? `<button class="btn sec2" id="pMerge">Samenvoegen met dubbel…</button>` : ""}<button class="btn sec2 gevaar" id="pDel">Product verwijderen</button></div>`;
+        <div class="acts plak"><button class="btn" id="pSave">Opslaan</button>${x.dubbel_met ? `<button class="btn sec2" id="pMerge">Samenvoegen met dubbel…</button>` : ""}<button class="btn sec2 gevaar" id="pDel">Product verwijderen</button></div>`;
     } else {
       const b = x._basis;
       const basissen = st.data.basis.filter((y) => y.soort !== "gerecht");
@@ -189,7 +189,7 @@
         </div>
         ${x.winkel ? `<div class="hist">Huismerk: alleen bonnamen van ${esc(x.winkel)}.</div>` : ""}
         ${(x.prijzen || []).length ? `<div class="hist">Laatste prijs: ${x.prijzen.map((r) => `${esc(r.winkel)} <span class="num">€ ${Number(r.prijs).toFixed(2).replace(".", ",")}</span> (${esc(r.datum)})`).join(" · ")}</div>` : ""}
-        <div class="acts"><button class="btn" id="pSave">Opslaan</button>${x.dubbel_met ? `<button class="btn sec2" id="pMerge">Samenvoegen met dubbel…</button>` : ""}<button class="btn sec2 gevaar" id="pDel">Product verwijderen</button></div>`;
+        <div class="acts plak"><button class="btn" id="pSave">Opslaan</button>${x.dubbel_met ? `<button class="btn sec2" id="pMerge">Samenvoegen met dubbel…</button>` : ""}<button class="btn sec2 gevaar" id="pDel">Product verwijderen</button></div>`;
     }
   }
 
@@ -238,11 +238,18 @@
   window.BV.laadProducten = laadProducten;
   window.BV.openProduct = (id) => { st.sel = id; st.flt = { cat: "", nuc: false, ag: false, dub: false, ik: false, q: "" }; $("pzoek").value = ""; laadProducten().then(() => $("ped").classList.add("open")); };
 
+  // 0.5.34: op een breed scherm lijst en paneel samen in beeld schuiven, zodat Opslaan direct zichtbaar is
+  function naarPaneel() {
+    if (!matchMedia("(min-width: 861px)").matches) return;
+    const boven = $("ped").parentElement.getBoundingClientRect().top;
+    if (boven > 12) window.scrollBy(0, boven - 12);
+  }
+
   document.addEventListener("click", async (ev) => {
     const t = ev.target;
     if ($("paneP").hidden && !t.closest("#dlgSam")) return;
     const sel = t.closest("[data-pid]");
-    if (sel && (t.closest("#plijst") || t.closest("#ped"))) { st.sel = Number(sel.dataset.pid); renderLijst(); renderKaart(); $("ped").classList.add("open"); return; }
+    if (sel && (t.closest("#plijst") || t.closest("#ped"))) { st.sel = Number(sel.dataset.pid); renderLijst(); renderKaart(); $("ped").scrollTop = 0; $("ped").classList.add("open"); naarPaneel(); return; }
     const flt = { pnuc: "nuc", pag: "ag", pdub: "dub", pik: "ik" }[t.id];
     if (flt) {
       st.flt[flt] = !st.flt[flt];

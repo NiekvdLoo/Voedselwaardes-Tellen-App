@@ -342,3 +342,26 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .zoek:focus-v
 .mklaar { margin: 12px 0 4px; padding: 14px 16px; border-radius: 12px; background: var(--acc-vlak); color: var(--acc-ink); }
 .mklaar b { display: block; font-size: 16px; }
 .mklaar .rij { margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* 0.5.34: Producten — lijst en detailpaneel los van elkaar te gebruiken.
+   Breed: twee kolommen die elk binnen de schermhoogte scrollen; Opslaan blijft onderin het paneel zichtbaar.
+   Smal: het paneel is een bottom-sheet (zie .ed.blad hierboven); ook daar blijft Opslaan onderin staan. */
+#paneP .acts.plak {
+  position: sticky; bottom: 0; z-index: 2; margin: 14px -20px 0; padding: 12px 20px calc(14px + env(safe-area-inset-bottom));
+  background: var(--card); border-top: 1px solid var(--rule);
+}
+@media (min-width: 861px) {
+  #paneP .main {
+    position: sticky; top: 12px;
+    height: calc(100vh - 24px); height: calc(100dvh - 24px);
+    grid-template-rows: minmax(0, 1fr); align-items: stretch;
+  }
+  #paneP .lijst, #paneP .ed { overflow-y: auto; overscroll-behavior: contain; min-height: 0; }
+  #paneP .ed { position: static; padding-bottom: 0; }
+  #paneP .ed:not(:has(.plak)) { padding-bottom: 22px; }
+  #paneP .lijst thead th { position: sticky; top: 0; z-index: 1; background: var(--card); }
+}
+@media (max-width: 860px) {
+  #paneP .ed:not(.blad) { display: none; }  /* "Kies een product" is op een telefoon niet nodig */
+  #paneP .ed.blad { overscroll-behavior: contain; padding-bottom: 0; }
+}
