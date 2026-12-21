@@ -4,6 +4,7 @@ import os
 from datetime import date, timedelta
 
 from app import analyse, brievenbus, db, duur, geheugen
+from app.main import VERSIE
 
 from conftest import maak_bon, maak_product, maak_regel
 
@@ -40,7 +41,7 @@ def _dag(a: dict, datum: str) -> dict:
 def test_secties_en_meta():
     a = analyse.maak(VANDAAG)
     assert set(a) == {"meta", "per_dag", "per_week", "productgroepen", "regels", "nog_te_plannen", "kwaliteit", "voorraad"}
-    assert a["meta"]["versie"] == "0.5.38"
+    assert a["meta"]["versie"] == VERSIE
     assert a["meta"]["standaard_deel_pct"] == 50
     assert a["meta"]["leren_vanaf"] == "2000-01-01"
     assert len(a["per_week"]) == analyse.WEKEN
@@ -181,7 +182,7 @@ def test_ronde_schrijft_analyse_bij_opstarten_en_daarna_een_keer_per_dag(tmp_pat
     m = _map(tmp_path, monkeypatch)
     brievenbus.ronde()  # eerste ronde na het opstarten
     pad = m / "analyse.json"
-    assert json.loads(pad.read_text(encoding="utf-8"))["meta"]["versie"] == "0.5.38"
+    assert json.loads(pad.read_text(encoding="utf-8"))["meta"]["versie"] == VERSIE
     t = os.path.getmtime(pad)
     os.utime(pad, (t - 100, t - 100))
     brievenbus.ronde()  # zelfde dag: niet opnieuw

@@ -5,7 +5,7 @@ avondeten.gepauzeerd). De app schrijft het bestand bij het opstarten en daarna Ã
 meteen na {"analyse": {}} in een antwoordbestand. Geen prijzen per regel, geen tokens; alleen wat nodig is om een
 stijgende of dalende kcal-lijn te splitsen in rekenoorzaken en echt eet- en koopgedrag.
 
-Secties (uitbreidbaar: B3 voegt NOVA en Nutri-Score toe als extra sleutels in per_week en kwaliteit):
+Secties (0.5.39: NOVA- en Nutri-Score-aandeel van de kcal in per_week en kwaliteit):
 - meta, per_dag (8 ISO-weken t/m vandaag), per_week, productgroepen, regels (top per week), nog_te_plannen,
   kwaliteit, voorraad.
 """
@@ -13,7 +13,7 @@ import json
 import os
 import re
 from datetime import date, datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from . import avondeten
 from .db import get_conn
@@ -26,6 +26,8 @@ WEKEN = 8                 # zoveel ISO-weken terug, de huidige week meegeteld
 TOP_REGELS = 50           # kcal-dragers per week
 KCAL_GROOT = 3000         # een regel boven deze kcal (jouw deel) is een uitschieter
 MAALTIJD_DAGEN = 14       # oudere open maaltijden staan niet meer in te_controleren.json
+NOVA_SLEUTELS = ("1", "2", "3", "4", "onbekend")  # 0.5.39
+NUTRISCORES = ("a", "b", "c", "d", "e")
 MAX_LIJST = 40            # bovengrens voor lijsten in kwaliteit, zodat het bestand compact blijft
 BESTAND = "analyse.json"
 _WEGLAATBAAR = ("_start", "start_vast", "overslaan", "pauze_op", "ingevroren_op", "reden")
@@ -83,6 +85,8 @@ def maak(vandaag: Optional[date] = None) -> Dict[str, Any]:
     wk_cat: Dict[str, Dict[str, Dict[str, float]]] = {w: {} for w in weken}
     wk_groep: Dict[str, Dict[str, Dict[str, float]]] = {w: {} for w in weken}
     wk_regel: Dict[str, Dict[int, float]] = {w: {} for w in weken}
+    wk_nova: Dict[str, Dict[str, float]] = {w: {} for w in weken}  # 0.5.39
+    wk_ns: Dict[str, Dict[str, float]] = {w: {} for w in weken}
     per_id = {r["id"]: r for r in rijen}
 
     for r in rijen:
@@ -98,6 +102,8 @@ def maak(vandaag: Optional[date] = None) -> Dict[str, Any]:
         soort = "kcal_maaltijd" if r.get("hand_toegevoegd") else "kcal_bon"
         cat = r.get("categorie") or "(geen)"
         groep = str(r.get("productgroep") or "").strip() or "(geen productgroep)"
+        nova = str(r.get("nova_groep") or "") if r.get("nova_groep") in (1, 2, 3, 4) else "onbekend"
+        ns = str(r.get("nutriscore") or "") if r.get("nutriscore") in NUTRISCORES else "onbekend"
         for d in gedekt:
             pd = per_dag[d]
             for k in MACROS:
@@ -112,6 +118,8 @@ def maak(vandaag: Optional[date] = None) -> Dict[str, Any]:
                 for k in MACROS:
                     m[k] += bijdrage[k]
             wk_regel[w][r["id"]] = wk_regel[w].get(r["id"], 0.0) + bijdrage["kcal"]
+            wk_nova[w][nova] = wk_nova[w].get(nova, 0.0) + bijdrage["kcal"]
+            wk_ns[w][ns] = wk_ns[w].get(ns, 0.0) + bijdrage["kcal"]
 
     # boodschappen per week: bonnen, gekochte grammen per categorie
     grens = van.isoformat()
@@ -156,6 +164,8 @@ def maak(vandaag: Optional[date] = None) -> Dict[str, Any]:
                               if m["kcal"] >= 1},
             "per_productgroep": {g: _macros(m) for g, m in sorted(wk_groep[w].items(), key=lambda x: -x[1]["kcal"])
                                  if m["kcal"] >= 1},
+            "nova_aandeel_kcal": _aandeel(wk_nova[w], NOVA_SLEUTELS),
+            "nutriscore_aandeel_kcal": _aandeel(wk_ns[w], NUTRISCORES + ("onbekend",)),
         })
 
     # top-kcal-dragers per week
@@ -188,7 +198,9 @@ def maak(vandaag: Optional[date] = None) -> Dict[str, Any]:
             "van": van.isoformat(), "tot": vandaag.isoformat(), "weken": WEKEN, "top_regels": TOP_REGELS,
             "uitleg": "Read-only. per_dag en per_week = jouw deel, zoals de app nu rekent (oude dagen kunnen "
                       "verschuiven door nieuwe aankopen, duur of verplaatsingen). kcal_gok = uit oranje regels. In regels "
-                      "ontbreken _start, start_vast, overslaan, pauze_op, ingevroren_op en reden als ze leeg zijn.",
+                      "ontbreken _start, start_vast, overslaan, pauze_op, ingevroren_op en reden als ze leeg zijn. "
+                      "nova_aandeel_kcal en nutriscore_aandeel_kcal = % van de kcal per NOVA-groep (1-4) of Nutri-Score "
+                      "(a-e) van het product (anders van het basisproduct); onbekend = niet ingevuld.",
         },
         "per_dag": [{"datum": d.isoformat(), **_macros(per_dag[d]), "kcal_gok": _r(per_dag[d]["kcal_gok"], 0),
                      "kcal_maaltijd": _r(per_dag[d]["kcal_maaltijd"], 0), "kcal_bon": _r(per_dag[d]["kcal_bon"], 0)}
@@ -197,9 +209,27 @@ def maak(vandaag: Optional[date] = None) -> Dict[str, Any]:
         "productgroepen": _productgroepen(rijen, duren),
         "regels": regels,
         "nog_te_plannen": avondeten.gepauzeerd(vandaag),
-        "kwaliteit": _kwaliteit(vandaag, van, rijen, standaard_deel, status_kcal, bonnen),
+        "kwaliteit": {
+            **_kwaliteit(vandaag, van, rijen, standaard_deel, status_kcal, bonnen),
+            "nova_aandeel_kcal": _aandeel(_som(wk_nova.values()), NOVA_SLEUTELS),
+            "nutriscore_aandeel_kcal": _aandeel(_som(wk_ns.values()), NUTRISCORES + ("onbekend",)),
+        },
         "voorraad": voorraad(vandaag, rijen, duren, standaard_deel),
     }
+
+
+def _som(delen: Any) -> Dict[str, float]:
+    uit: Dict[str, float] = {}
+    for d in delen:
+        for k, v in d.items():
+            uit[k] = uit.get(k, 0.0) + v
+    return uit
+
+
+def _aandeel(kcal: Dict[str, float], sleutels: Tuple[str, ...]) -> Dict[str, float]:
+    """0.5.39: aandeel van de kcal (%, 1 decimaal) per NOVA-groep of Nutri-Score; alle sleutels altijd aanwezig."""
+    totaal = sum(kcal.values())
+    return {k: (round(100.0 * kcal.get(k, 0.0) / totaal, 1) if totaal > 0 else 0.0) for k in sleutels}
 
 
 def _versie() -> str:

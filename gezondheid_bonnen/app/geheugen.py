@@ -161,6 +161,8 @@ CREATE TABLE producten (
     houdbaar_dagen INTEGER,
     nutriscore TEXT NOT NULL DEFAULT '',
     ingredienten TEXT NOT NULL DEFAULT '',
+    nova_groep INTEGER,
+    off_meta TEXT NOT NULL DEFAULT '{}',
     artikelcode TEXT NOT NULL DEFAULT '',
     geen_dubbel TEXT NOT NULL DEFAULT '[]',
     bijgewerkt TEXT NOT NULL DEFAULT '',
@@ -251,6 +253,15 @@ def _migreer_0535(conn) -> None:
                 conn.execute(f"UPDATE {tabel} SET categorie = ? WHERE categorie = ?", (nieuw, oud))
 
 
+def _migreer_0539(conn) -> None:
+    """0.5.39: NOVA-groep (1-4) en overige productmetadata (off_meta: allergenen, additieven, keurmerken,
+    Green-Score, meta_bron, meta_url, meta_datum). Alleen kolommen erbij; bestaande gegevens blijven staan."""
+    p_cols = _kolommen(conn, "producten")
+    for kol, ddl in (("nova_groep", "INTEGER"), ("off_meta", "TEXT NOT NULL DEFAULT '{}'")):
+        if kol not in p_cols:
+            conn.execute(f"ALTER TABLE producten ADD COLUMN {kol} {ddl}")
+
+
 # ---- 0.5.33: bonnamen normaliseren en voorzichtig fuzzy koppelen -------------------------------------------
 FUZZY_ZEKER = 92.0    # rapidfuzz token_sort_ratio: vanaf hier telt een bijna gelijke bonnaam als hetzelfde product
 FUZZY_MARGE = 5.0     # ... mits minstens zoveel punten beter dan het op één na beste product
@@ -301,6 +312,7 @@ def init_geheugen() -> Dict[str, Any]:
             conn.executescript(OVERIGE_SQL)
             _migreer_0533(conn)
             _migreer_0535(conn)
+            _migreer_0539(conn)
         return {"gemigreerd": False}
 
     # veiligheidskopie
@@ -346,6 +358,7 @@ def init_geheugen() -> Dict[str, Any]:
         )
         _migreer_0533(conn)
         _migreer_0535(conn)
+        _migreer_0539(conn)
         conn.execute("COMMIT")
         conn.execute("DROP TABLE IF EXISTS producten_oud_v1")
         log.info("Productgeheugen gemigreerd: %s", stats)
@@ -493,6 +506,10 @@ def _rij(r: Any) -> Dict[str, Any]:
     if isinstance(d["ai_velden"], list):  # oud formaat
         d["ai_velden"] = {k: "nuc" for k in d["ai_velden"]}
     d["geen_dubbel"] = _json(d.get("geen_dubbel"), [])
+    if "off_meta" in d:
+        d["off_meta"] = _json(d.get("off_meta"), {})
+        if not isinstance(d["off_meta"], dict):
+            d["off_meta"] = {}
     return d
 
 
@@ -794,8 +811,10 @@ def verplaats_bonnaam(product_id: int, winkel: str, naam_bon: str) -> None:
 
 def zet_off_info(product_id: Optional[int], ean: str = "", meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """0.5.33: na een Open Food Facts-match of -controle de barcode en metadata bij de variant bewaren.
-    De EAN alleen als het veld nog leeg is en geen ander product hem al heeft. Nutri-Score en ingrediënten
-    zijn alleen metadata (voor latere variatie-inzichten); ze tellen nergens mee."""
+    De EAN alleen als het veld nog leeg is en geen ander product hem al heeft. Nutri-Score, ingrediënten en
+    (0.5.39) NOVA-groep, allergenen, additieven, keurmerken en Green-Score zijn alleen metadata; ze tellen nergens mee.
+    0.5.39: is de metadata eerder van de winkelsite gehaald (off_meta.meta_bron = "winkel"), dan vult OFF alleen
+    lege velden aan en overschrijft het niets (zelfde rangorde als bij de voedingswaarden: winkel gaat voor)."""
     p = product(product_id) if product_id else None
     if not p or p["niveau"] != "variant":
         return {}
@@ -806,17 +825,34 @@ def zet_off_info(product_id: Optional[int], ean: str = "", meta: Optional[Dict[s
             al = conn.execute("SELECT 1 FROM producten WHERE ean = ? AND id != ?", (ean, p["id"])).fetchone()
         if not al:
             sets["ean"] = ean
-    meta = meta or {}
-    ns = str(meta.get("nutriscore") or "").strip().lower()
-    if ns in ("a", "b", "c", "d", "e") and ns != (p.get("nutriscore") or ""):
-        sets["nutriscore"] = ns
-    ingr = " ".join(str(meta.get("ingredienten") or "").split())[:500]
-    if ingr and ingr != (p.get("ingredienten") or ""):
-        sets["ingredienten"] = ingr
+    meta = {k: v for k, v in (meta or {}).items() if k in OFF_INFO_VELDEN}
+    schoon, _ = schoon_metavelden(meta)
+    oud_meta = dict(p.get("off_meta") or {})
+    winkel_eerst = oud_meta.get("meta_bron") == "winkel"
+    nieuw_meta = dict(oud_meta)
+    for k, v in schoon.items():
+        if k == "meta_url" or v in (None, "", []):
+            continue  # OFF zonder waarde wist nooit iets; de link hoort bij meta_bron (hieronder)
+        huidig = oud_meta.get(k) if k in OFF_META_KEYS else p.get(k)
+        if winkel_eerst and huidig not in (None, "", []):
+            continue
+        if k in OFF_META_KEYS:
+            if huidig != v:
+                nieuw_meta[k] = v
+        elif huidig != v:
+            sets[k] = v
+    if nieuw_meta != oud_meta or any(k in sets for k in ("nutriscore", "ingredienten", "nova_groep")):
+        if not winkel_eerst:
+            nieuw_meta["meta_bron"] = "off"
+            if meta.get("meta_url"):
+                nieuw_meta["meta_url"] = str(meta["meta_url"])[:META_URL_MAX]
+        nieuw_meta["meta_datum"] = date.today().isoformat()
+        sets["off_meta"] = nieuw_meta
     if sets:
+        args = [json.dumps(v, ensure_ascii=False) if k == "off_meta" else v for k, v in sets.items()]
         with get_conn() as conn:
             conn.execute(f"UPDATE producten SET {', '.join(f'{k} = ?' for k in sets)}, bijgewerkt = ? WHERE id = ?",
-                         (*sets.values(), _nu(), p["id"]))
+                         (*args, _nu(), p["id"]))
     return sets
 
 
@@ -893,11 +929,34 @@ def leer_nieuw_uit_bon(g: Dict[str, Any], winkel: str, categorie: str, gewicht_g
 
 
 INGREDIENTEN_MAX = 500  # tekens, net als bij Open Food Facts (zet_off_info)
+META_LIJST_MAX = 30     # 0.5.39: max. aantal allergenen/additieven/keurmerken
+META_ITEM_MAX = 60      # ... en tekens per item
+META_URL_MAX = 300
+GREEN_SCORES = ("a-plus", "a", "b", "c", "d", "e", "f")  # Green-Score (OFF, voorheen Eco-Score)
+OFF_META_KEYS = ("allergenen", "additieven", "keurmerken", "green_score", "meta_bron", "meta_url")  # in off_meta (JSON)
+OFF_INFO_VELDEN = ("nutriscore", "ingredienten", "nova_groep", "allergenen", "additieven", "keurmerken",
+                   "green_score", "meta_url")  # wat zet_off_info van Open Food Facts overneemt
+
+
+def _meta_lijst(waarde: Any) -> Optional[List[str]]:
+    """Lijst (of komma-tekst) naar schone lijst unieke korte teksten; None als het geen lijst/tekst is."""
+    if isinstance(waarde, str):
+        waarde = waarde.split(",")
+    if not isinstance(waarde, list) or any(isinstance(x, (dict, list)) for x in waarde):
+        return None
+    uit: List[str] = []
+    for x in waarde:
+        t = " ".join(str(x if x is not None else "").split())[:META_ITEM_MAX]
+        if t and t not in uit:
+            uit.append(t)
+    return uit[:META_LIJST_MAX]
 
 
 def schoon_metavelden(velden: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
     """0.5.37: Nutri-Score (a-e, kleine letter; leeg = wissen) en ingrediënten (ingekort tot 500 tekens) controleren.
-    Geeft (velden, genegeerd): een ongeldige Nutri-Score valt weg en staat in genegeerd, zodat de brievenbus het kan melden."""
+    0.5.39: ook nova_groep (1-4; leeg/null = wissen), allergenen/additieven/keurmerken (lijsten), green_score
+    (a-plus, a-f; leeg = wissen), meta_bron (winkel/off) en meta_bron_url (wordt meta_url).
+    Geeft (velden, genegeerd): een ongeldige waarde valt weg en staat in genegeerd, zodat de brievenbus het kan melden."""
     uit = dict(velden)
     genegeerd: List[str] = []
     if "nutriscore" in uit:
@@ -909,6 +968,55 @@ def schoon_metavelden(velden: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]
             genegeerd.append(f"nutriscore '{velden['nutriscore']}' (alleen a-e)")
     if "ingredienten" in uit:
         uit["ingredienten"] = " ".join(str(uit["ingredienten"] or "").split())[:INGREDIENTEN_MAX]
+    if "nova_groep" in uit:
+        v = uit["nova_groep"]
+        if v is None or (isinstance(v, str) and not v.strip()):
+            uit["nova_groep"] = None
+        else:
+            try:
+                n = int(str(v).strip()) if not isinstance(v, bool) else 0
+            except ValueError:
+                n = 0
+            if 1 <= n <= 4:
+                uit["nova_groep"] = n
+            else:
+                uit.pop("nova_groep")
+                genegeerd.append(f"nova_groep '{v}' (alleen 1-4)")
+    for k in ("allergenen", "additieven", "keurmerken"):
+        if k in uit:
+            lijst = _meta_lijst(uit[k]) if uit[k] is not None else []
+            if lijst is None:
+                uit.pop(k)
+                genegeerd.append(f"{k} (geen lijst)")
+            else:
+                uit[k] = lijst
+    if "green_score" in uit:
+        gs = str(uit["green_score"] or "").strip().lower().replace(" ", "")
+        gs = {"a+": "a-plus", "aplus": "a-plus", "unknown": "", "not-applicable": ""}.get(gs, gs)
+        if gs == "" or gs in GREEN_SCORES:
+            uit["green_score"] = gs
+        else:
+            uit.pop("green_score")
+            genegeerd.append(f"green_score '{velden['green_score']}' (alleen a-plus, a-f)")
+    if "meta_bron" in uit:
+        mb = str(uit["meta_bron"] or "").strip().lower()
+        if mb in ("winkel", "off"):
+            uit["meta_bron"] = mb
+        else:
+            uit.pop("meta_bron")
+            genegeerd.append(f"meta_bron '{velden['meta_bron']}' (alleen winkel of off)")
+    if "meta_bron_url" in uit:
+        url = str(uit.pop("meta_bron_url") or "").strip()
+        if url == "" or url.startswith(("https://", "http://")):
+            uit["meta_url"] = url[:META_URL_MAX]
+        else:
+            genegeerd.append("meta_bron_url (geen http(s)-link)")
+    if "meta_url" in uit:
+        url = str(uit["meta_url"] or "").strip()
+        if url == "" or url.startswith(("https://", "http://")):
+            uit["meta_url"] = url[:META_URL_MAX]
+        else:
+            uit.pop("meta_url")
     return uit, genegeerd
 
 
@@ -954,7 +1062,8 @@ def werk_bij(pid: int, velden: Dict[str, Any], bron: str, bron_url: str = "", fo
                 "subcategorie": "subcategorie", "soort": "soort", "gewicht_g": "gewicht_g", "portie_g": "portie_g",
                 "portie_tekst": "portie_tekst", "deel_pct": "deel_pct", "ean": "ean", "artikelcode": "artikelcode",
                 "basis_id": "basis_id", "houdbaar_dagen": "houdbaar_dagen",
-                "nutriscore": "nutriscore", "ingredienten": "ingredienten"}  # 0.5.37
+                "nutriscore": "nutriscore", "ingredienten": "ingredienten",  # 0.5.37
+                "nova_groep": "nova_groep"}  # 0.5.39
     for k, kol in veld_map.items():
         if k not in velden:
             continue
@@ -980,6 +1089,22 @@ def werk_bij(pid: int, velden: Dict[str, Any], bron: str, bron_url: str = "", fo
                 ai[ai_key] = door
             else:
                 ai.pop(ai_key, None)
+
+    # 0.5.39: overige metadata in off_meta (JSON); leeg (""/[]) = wissen
+    meta_nieuw = {k: velden[k] for k in OFF_META_KEYS if k in velden}
+    if meta_nieuw:
+        oud_meta = dict(p.get("off_meta") or {})
+        nieuw_meta = dict(oud_meta)
+        for k, v in meta_nieuw.items():
+            if v in (None, "", []):
+                nieuw_meta.pop(k, None)
+            else:
+                nieuw_meta[k] = v
+        if nieuw_meta != oud_meta:
+            nieuw_meta["meta_datum"] = date.today().isoformat()
+            gewijzigd.update({k: v for k, v in meta_nieuw.items() if oud_meta.get(k) != nieuw_meta.get(k)})
+            sets.append("off_meta = ?")
+            args.append(json.dumps(nieuw_meta, ensure_ascii=False))
 
     if not sets:
         return {}
@@ -1374,7 +1499,8 @@ def csv_export() -> str:
 def metavelden(p: Dict[str, Any]) -> Dict[str, Any]:
     """Houdbaarheid, Nutri-Score en ingrediënten van een product, voor de export naar de brievenbus (0.5.37)."""
     return {"houdbaar_dagen": p.get("houdbaar_dagen"), "nutriscore": p.get("nutriscore") or "",
-            "ingredienten": p.get("ingredienten") or ""}
+            "ingredienten": p.get("ingredienten") or "",
+            "nova_groep": p.get("nova_groep"), "off_meta": p.get("off_meta") or {}}  # 0.5.39
 
 
 def controle_export() -> Dict[str, Any]:
@@ -1392,7 +1518,8 @@ def controle_export() -> Dict[str, Any]:
         "uitleg": "Controleer per product de velden met bron 'nuc'. Stuur terug via POST /api/producten/controle_import "
                   "als {\"producten\": [{\"id\": .., \"velden\": {..}, \"bron_url\": \"..\", \"regels_bijwerken\": true}]}. Velden: naam, merk, winkel, "
                   "categorie, subcategorie, gewicht_g, kcal, eiwit, kh, suiker, vet, verzadigd, vezel, zout (per 100 g), "
-                  "houdbaar_dagen, nutriscore (a-e), ingredienten (max. 500 tekens).",
+                  "houdbaar_dagen, nutriscore (a-e), ingredienten (max. 500 tekens), nova_groep (1-4), allergenen, "
+                  "additieven, keurmerken (lijsten), green_score (a-plus, a-f), meta_bron (winkel/off), meta_bron_url.",
         "producten": [{
             "id": p["id"], "niveau": p["niveau"], "basis": basis_naam.get(p["basis_id"]) if p["basis_id"] else None,
             "naam": p["naam"], "merk": p["merk"], "winkel": p["winkel"], "categorie": p["categorie"],

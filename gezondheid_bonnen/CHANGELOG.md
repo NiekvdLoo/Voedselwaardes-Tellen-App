@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.39
+- **Productmetadata uitgebreid** (alleen informatie, telt nergens mee): bij producten staan nu ook de **NOVA-groep** (`nova_groep`, 1 tot 4) en in `off_meta` de **allergenen**, **additieven** (E-nummers), **keurmerken**, de **Green-Score** (`a-plus`, `a` t/m `f`; voorheen Eco-Score) en waar die gegevens vandaan komen (`meta_bron`: `winkel` of `off`, met `meta_url` en `meta_datum`). Bestaande databases krijgen de twee kolommen er bij het opstarten bij; er verandert verder niets.
+- **Open Food Facts** levert die velden mee bij een EAN-zoekactie, de zoekfunctie en "Zoek in OFF". De Green-Score heet bij OFF sinds API 3.1 `environmental_score_grade`; de app gebruikt API v2 en krijgt daar nog `ecoscore_grade`. Beide worden gevraagd, de nieuwe naam gaat voor.
+- **Winkel gaat voor.** Staat de metadata er al van de winkelsite (`meta_bron: winkel`), dan vult een nieuwe OFF-zoekactie alleen lege velden aan en overschrijft niets (ook Nutri-Score en ingrediënten niet). Voedingswaarden en gewicht van de winkel blijven leidend, zoals altijd.
+- **Brievenbus:** `bijwerken` en `nieuw_product` (in `regels_aanpassen` en `maaltijd_aanpassen`) kennen `nova_groep`, `allergenen`, `additieven`, `keurmerken`, `green_score`, `meta_bron` en `meta_bron_url`. Een ongeldige waarde (bijv. NOVA 5) wordt overgeslagen en gemeld (`genegeerd` bij bijwerken, `meldingen` bij nieuw_product); de rest gaat gewoon door. Leeg (`""`, `[]`, `null`) wist een veld. `te_controleren.json` toont per product `nova_groep` en `off_meta`.
+- **Dubbele EAN tegengehouden bij `regels_aanpassen` → `nieuw_product`.** Hoort de EAN al bij een ander product, dan krijgt het nieuwe product hem niet en staat in het resultaat welk product hem heeft ("koppel dan met product_id ..."). `maaltijd_aanpassen` meldt dat nu ook.
+- **analyse.json:** per week en over 8 weken (`kwaliteit`) het kcal-aandeel per NOVA-groep (`nova_aandeel_kcal`: 1-4 en onbekend) en per Nutri-Score (`nutriscore_aandeel_kcal`: a-e en onbekend). Een variant zonder eigen waarde neemt die van het basisproduct.
+- In de app zelf zijn deze velden (nog) niet te wijzigen.
+- Tests: migratie, validatie van NOVA en Green-Score, lijsten en meta_bron, OFF-velden, winkelgegevens niet overschreven, dubbele EAN in beide nieuw_product-paden, export en de NOVA- en Nutri-Score-cijfers in analyse.json.
+
 ## 0.5.38
 - **`analyse.json` in de brievenbus** (`/share/gezondheid/controle/`): een read-only overzicht van de laatste 8 ISO-weken voor de wekelijkse analyse door Antigravity. Dezelfde berekening als de app zelf, geen nieuwe API.
   - `meta`: wanneer gemaakt, versie, standaard deel en `leren_vanaf`;
