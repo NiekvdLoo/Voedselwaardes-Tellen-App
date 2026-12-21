@@ -52,6 +52,75 @@ def _parse_datum(s: str) -> Optional[date]:
     return None
 
 
+# 0.5.36: avondeten verplaatsen (zie avondeten.py). Drie kolommen op regels:
+# - start_vast: vaste begindatum (gaat voor op de bondatum en op _start van de doorschuivende voorraad);
+# - overslaan: komma-lijst van ISO-datums die deze regel overslaat; het resterende deel schuift door;
+# - pauze_op: vanaf deze datum staat de regel op pauze ("nog te plannen"); dagen daarvoor blijven staan.
+# Elke dag die de regel bedekt krijgt 1/dagen; het totaal blijft dus gelijk.
+
+def overslaan_set(r: Dict[str, Any]) -> set:
+    return {d for d in (_parse_datum(x) for x in str(r.get("overslaan") or "").split(",")) if d}
+
+
+def plan_start(r: Dict[str, Any]) -> Optional[date]:
+    """Eerste mogelijke dag: start_vast, anders _start (doorschuivende voorraad), anders de bondatum."""
+    return _parse_datum(str(r.get("start_vast") or "")) or _parse_datum(r.get("_start") or r.get("datum") or "")
+
+
+def pauze_vanaf(r: Dict[str, Any]) -> Optional[date]:
+    return _parse_datum(str(r.get("pauze_op") or ""))
+
+
+def dag_index(r: Dict[str, Any], dag: date, dagen: int) -> Optional[int]:
+    """Welke dag (0 = eerste) van de regel [dag] is, of None als de regel die dag niet bedekt."""
+    start = plan_start(r)
+    if not start or dagen <= 0 or dag < start:
+        return None
+    pauze = pauze_vanaf(r)
+    if pauze and dag >= pauze:
+        return None
+    if not r.get("overslaan"):
+        i = (dag - start).days
+        return i if i < dagen else None
+    skip = overslaan_set(r)
+    if dag in skip:
+        return None
+    i = (dag - start).days - sum(1 for x in skip if start <= x < dag)
+    return i if i < dagen else None
+
+
+def bedekte_dagen(r: Dict[str, Any], dagen: int) -> List[date]:
+    """Alle dagen waarop de regel meetelt (leeg als hij helemaal op pauze staat)."""
+    start = plan_start(r)
+    if not start or dagen <= 0:
+        return []
+    skip, pauze, uit, d = overslaan_set(r), pauze_vanaf(r), [], start
+    while len(uit) < dagen:  # stopt altijd: overslaan is eindig
+        if pauze and d >= pauze:
+            break
+        if d not in skip:
+            uit.append(d)
+        d += timedelta(days=1)
+    return uit
+
+
+def werkelijk_einde(r: Dict[str, Any], dagen: int) -> Optional[date]:
+    """Dag na de laatste dag die de regel bedekt; bij een pauze hoogstens de dag na de geblokkeerde dag."""
+    if not (r.get("start_vast") or r.get("overslaan") or r.get("pauze_op")):
+        return None  # niets verplaatst: het gewone einde
+    gedekt = bedekte_dagen(r, dagen)
+    pauze = pauze_vanaf(r)
+    eind = gedekt[-1] + timedelta(days=1) if gedekt else None
+    if pauze:
+        eind = max(eind or pauze, pauze + timedelta(days=1))
+    return eind
+
+
+def gegeten_dagen(r: Dict[str, Any], dagen: int, vandaag: date) -> int:
+    """Hoeveel dagen van de regel tot en met [vandaag] al meetelden (voor de voorraad)."""
+    return sum(1 for d in bedekte_dagen(r, dagen) if d <= vandaag)
+
+
 def _bereken_verse_duren(rijen: List[Dict[str, Any]]) -> Dict[int, int]:
     """Bereken effectieve dagen voor alle regels op basis van datum en categorie."""
     per_cat: Dict[str, List[Tuple[date, int]]] = {}
@@ -243,14 +312,22 @@ def geleerde_duren(rijen: List[Dict[str, Any]], vanaf: Optional[date] = None) ->
             verbruik = (1 - w) * verbruik + w * meting
 
         # 2. duur per aankoop en doorschuivende voorraad
+        # 0.5.36: einde van de vorige aankoop zoals hij echt meetelt: na doorschuiven of overslaan later; bij een
+        # pauze de dag na de geblokkeerde dag, zodat de volgende aankoop niet in het gat schuift waar je iets anders at.
         eind_vorige: Optional[date] = None
+        eind_echt: Optional[date] = None  # 0.5.36: na jouw verplaatsing (gelijk aan eind_vorige als er niets verplaatst is)
         for d in data:
             dagen = vast.get(d) or int(max(1, min(round(gram[d] / verbruik), mx)))
             start = d
             if eind_vorige and eind_vorige > d:
                 # hooguit één eigen duur (en max 60 dagen) doorschuiven, zodat een verkeerde schatting niet blijft oplopen
                 start = min(eind_vorige, d + timedelta(days=min(MAX_DOORSCHUIVEN, dagen)))
+            if eind_echt and eind_vorige and eind_echt > eind_vorige and eind_echt > d:
+                # door jou verplaatst: de volgende begint pas daarna (die grens geldt niet voor jouw eigen keuze)
+                start = max(start, eind_echt)
             eind_vorige = start + timedelta(days=dagen)
+            eind_echt = max([eind_vorige] + [e for e in (werkelijk_einde({**r, "_start": start.isoformat()}, dagen)
+                                                        for r in per_dag[d]) if e])
             for r in per_dag[d]:
                 if r.get("dagen_vast"):
                     continue
@@ -376,7 +453,7 @@ def _laad_regels_met_bon() -> Tuple[List[Dict[str, Any]], Dict[int, int], float]
     duren = effectieve_dagen_map(rijen, geleerd)
     for r in rijen:
         g = geleerd.get(r["id"]) or {}
-        r["_start"] = g.get("start")
+        r["_start"] = r.get("start_vast") or g.get("start")  # 0.5.36: jouw vaste begindatum gaat voor
         r["_metingen"] = int(g.get("metingen") or 0)  # 0 = nog geen geleerd ritme
         r["_spreiding"] = g.get("spreiding")
     return rijen, duren, standaard_deel
@@ -398,14 +475,8 @@ def _inname_voor_dag(
     for r in rijen:
         if r["uit"]:
             continue
-        start = _parse_datum(r.get("_start") or r["datum"])
-        if not start:
-            continue
         dagen = duren.get(r["id"], 7)
-        if dagen <= 0:
-            continue
-        eind = start + timedelta(days=dagen)
-        if start <= dag < eind:
+        if dag_index(r, dag, dagen) is not None:
             deel = effectief_deel(r, standaard_deel) / 100.0
             factor = (r["gewicht_g"] / 100.0) * deel / dagen
             for k in som:
@@ -438,11 +509,11 @@ def voorraad(
         gekocht = _parse_datum(r["datum"])
         if not gekocht or gekocht > vandaag:
             continue
-        start = _parse_datum(r.get("_start") or r["datum"]) or gekocht
         dagen = duren.get(r["id"], 7)
         if dagen <= 0:
             continue
-        gegeten = min(max((vandaag - start).days + 1, 0), dagen)
+        # 0.5.36: overgeslagen dagen en pauze tellen niet als gegeten; gepauzeerd ligt dus nog volledig in huis
+        gegeten = gegeten_dagen(r, dagen, vandaag)
         over = dagen - gegeten
         if over <= 0:
             continue
@@ -493,9 +564,9 @@ def dag_detail(dag: date) -> Dict[str, Any]:
     for r in rijen:
         if r["uit"]:
             continue
-        start = _parse_datum(r.get("_start") or r["datum"])
         dagen = duren.get(r["id"], 7)
-        if not start or dagen <= 0 or not (start <= dag < start + timedelta(days=dagen)):
+        i = dag_index(r, dag, dagen)
+        if i is None:
             continue
         deel = effectief_deel(r, standaard_deel) / 100.0
         factor = (r["gewicht_g"] / 100.0) * deel / dagen
@@ -504,7 +575,7 @@ def dag_detail(dag: date) -> Dict[str, Any]:
             som[k] += (r.get(k) or 0.0) * factor
         posten.append({
             "regel_id": r["id"], "bon_id": r["bon_id"], "naam": r["naam"], "winkel": r["winkel"],
-            "bon_datum": r["datum"], "maaltijd": bool(r.get("hand_toegevoegd")), "dag_nr": (dag - start).days + 1,
+            "bon_datum": r["datum"], "maaltijd": bool(r.get("hand_toegevoegd")), "dag_nr": i + 1,
             "dagen": dagen, "deel_pct": round(deel * 100), "status": r["status"], **bijdrage,
         })
     posten.sort(key=lambda x: -x["kcal"])

@@ -53,6 +53,9 @@
     <div class="macros" id="macros"></div>
   </section>
 
+  <!-- 0.5.36: avondeten dat op pauze staat; tik een dag om het weer in te plannen -->
+  <section class="plan" id="plan" hidden aria-label="Nog te plannen"></section>
+
   <div class="dagen" id="dagen" role="group" aria-label="Filter per dag"></div>
   <section class="dag" id="dag" hidden aria-live="polite"></section>
 
@@ -133,6 +136,11 @@
     </div>
     <div class="thumbs" id="th"></div>
     <div class="rij">
+      <span>Wanneer:</span>
+      <button class="chip" data-mdag="vandaag" aria-pressed="true">Vandaag</button>
+      <button class="chip" data-mdag="gisteren" aria-pressed="false">Gisteren</button>
+    </div>
+    <div class="rij">
       <span>Portie:</span>
       <button class="chip" data-por="100" aria-pressed="true">Alles</button>
       <button class="chip" data-por="50" aria-pressed="false">Half</button>
@@ -142,6 +150,19 @@
     <div class="acts">
       <button class="btn" id="mok">Verwerken</button>
       <button class="btn sec2" id="mx">Annuleren</button>
+    </div>
+  </div>
+</div>
+
+<!-- Pop-up: er stond al avondeten op die dag (0.5.36) -->
+<div class="dlg" id="dlgAvond" role="dialog" aria-modal="true" aria-labelledby="dat">
+  <div class="box">
+    <h2 id="dat">Er stond al avondeten</h2>
+    <div class="sub" id="avSub"></div>
+    <div id="avLijst"></div>
+    <div class="acts">
+      <button class="btn" id="avOk" hidden disabled>Toepassen</button>
+      <button class="btn sec2" id="avX">Laat staan</button>
     </div>
   </div>
 </div>

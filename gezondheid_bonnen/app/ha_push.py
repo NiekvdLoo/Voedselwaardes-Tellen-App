@@ -8,7 +8,7 @@ import urllib.request
 from datetime import date, datetime, timedelta
 from typing import Optional, Any, Dict, List
 
-from .duur import VOORRAAD_MACROS, _inname_voor_dag, _laad_regels_met_bon, _parse_datum, voorraad
+from .duur import VOORRAAD_MACROS, _inname_voor_dag, _laad_regels_met_bon, dag_index, voorraad
 
 log = logging.getLogger("ha_push")
 
@@ -83,11 +83,7 @@ def push_naar_ha() -> bool:
                     continue
                 if r.get("status") == "gok":
                     aantal_nakijken += 1
-                start = _parse_datum(r.get("_start") or r["datum"])
-                if not start:
-                    continue
-                dagen = duren.get(r["id"], 7)
-                if dagen > 0 and start <= vandaag < start + timedelta(days=dagen):
+                if dag_index(r, vandaag, duren.get(r["id"], 7)) is not None:
                     actieve_bonnen.add(r["bon_id"])
 
             per_dag: List[Dict[str, Any]] = []

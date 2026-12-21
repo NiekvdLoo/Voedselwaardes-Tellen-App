@@ -154,6 +154,8 @@ def kandidaten(
             continue  # 0 %: eet je niet, dus nooit vragen
         if in_vriezer(r, vandaag):
             continue  # ligt in de vriezer: de klok staat stil
+        if r.get("pauze_op"):
+            continue  # 0.5.36: staat bij "nog te plannen"; je plant hem zelf weer in
         if geblokkeerd(r["id"], vandaag, alle):
             continue
         if zekerheid(r) != "onzeker":

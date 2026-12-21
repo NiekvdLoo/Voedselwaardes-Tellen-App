@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.36
+- **Avondeten verplaatsen als je iets anders at.** Geen weekmenu: de boodschappen blijven verdeeld over hun duur.
+  - Bij een nieuwe maaltijd kies je **Vandaag** of **Gisteren** (standaard Vandaag), ook bij "Vaak gegeten".
+  - Staat er op die dag al een `Vlees`-, `Vis`- of `Maaltijd`-regel van een bon verdeeld (jouw deel meer dan 0 %), dan krijg je per regel één tik-keuze: **Schuif 1 dag door**, **Eerstvolgende lege dag** (ook over de weekgrens), **Nog te plannen** of **Laat staan**. Bij meerdere regels kies je per regel (Toepassen kan pas als elke regel een keuze heeft) of één keuze voor allemaal.
+  - Een al begonnen meerdaagse regel slaat alleen die dag over: eerdere dagen blijven precies gelijk, de rest schuift door.
+  - **Nog te plannen**: telt in geen enkele week mee (wel in de voorraad) tot je hem op de week-kaart weer een dag geeft (Vandaag, Morgen of de eerstvolgende lege dag). Vlak voor de houdbaarheid (of erna) staat er een melding bij.
+  - Doorschuivende voorraad: een latere aankoop van dezelfde productgroep wacht tot de verplaatste regel op is (geen overlap) en schuift niet in het gat van de dag waarop je iets anders at. Een aankoop die al begonnen was, blijft staan.
+  - Database: drie nieuwe kolommen op `regels` (`start_vast`, `overslaan`, `pauze_op`), automatisch toegevoegd bij de start; bestaande regels veranderen niet.
+- Tests: doorschuiven bij duur 1, al begonnen meerdaagse regel, lege dag over zondag heen, nog te plannen en weer inplannen, de doorschuivende voorraad met een tweede aankoop, laat staan, de migratie, en een Playwright-check van de tik-keuze.
+
 ## 0.5.35
 - **Categorie springt niet meer op Zuivel.**
   - Oorzaak: de lokale AI (maaltijden) en Antigravity schreven soms een eigen spelling, zoals "Maaltijden" in plaats van "Maaltijd". Die stond niet in de keuzelijst, dus de dropdown viel terug op de eerste optie (Zuivel) en Opslaan schreef dat ook weg.

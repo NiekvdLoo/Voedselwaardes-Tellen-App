@@ -34,6 +34,8 @@
   let mFotos = [];
   let mPortie = 100;
   let mOnd = null; // gesplitste onderdelen van een getypte maaltijd, nog niet opgeslagen
+  let mDag = "vandaag"; // 0.5.36: vandaag of gisteren
+  let avond = null; // 0.5.36: { datum, lijst, keuze: {regel_id: keuze} } zolang de pop-up open is
   let bSoort = "foto_bon";
   let pollTimer = null;
 
@@ -144,6 +146,7 @@
 
   function render() {
     renderWeek();
+    renderPlan();
     renderDagen();
     renderDag();
     renderFilters();
@@ -177,6 +180,64 @@
       const pct = kc && K > 0 ? ` · ${nf((x * kc / K) * 100)} %` : "";
       return `<div class="mrow"><span>${n}</span><div class="bar"><i style="width:${(x / mx) * 100}%;background:${c}"></i></div><span class="num">${nf(x)} g${pct}</span></div>`;
     }).join("");
+  }
+
+  const kortDag = (iso) => {
+    const dt = new Date(iso + "T12:00:00");
+    return `${DAGNAAM[dt.getDay()]} ${dt.getDate()}-${dt.getMonth() + 1}`;
+  };
+
+  // 0.5.36: avondeten op pauze ("nog te plannen"), met een melding vlak voor de houdbaarheid
+  function renderPlan() {
+    const el = $("plan");
+    if (!el) return;
+    const lijst = (state.week && state.week.nog_te_plannen) || [];
+    el.hidden = !lijst.length;
+    if (!lijst.length) { el.innerHTML = ""; return; }
+    el.innerHTML = `<h3>Nog te plannen (${lijst.length})</h3>` + lijst.map((p) => {
+      const goed = p.ingevroren ? "ingevroren" : (p.houdbaar_tot ? `goed t/m ${kortDag(p.houdbaar_tot)}` : "");
+      return `<div class="pl"><div class="naam"><b>${esc(p.naam)}</b>
+          <span class="sub">${esc(p.winkel)} · nog ${p.dagen_over} dag${p.dagen_over === 1 ? "" : "en"} · ±${nf(p.kcal)} kcal${goed ? " · " + goed : ""}</span>
+          ${p.melding ? `<span class="tag w">${esc(p.melding)}</span>` : ""}</div>
+        <button class="chip" data-pl="${p.regel_id}" data-pld="${vandaagIso()}">Vandaag</button>
+        <button class="chip" data-pl="${p.regel_id}" data-pld="${plusDagen(vandaagIso(), 1)}">Morgen</button>
+        <button class="chip" data-pl="${p.regel_id}" data-pld="">Lege dag (${kortDag(p.lege_dag)})</button></div>`;
+    }).join("");
+  }
+
+  const AV_KEUZES = [["door", "Schuif 1 dag door"], ["lege_dag", "Eerstvolgende lege dag"], ["pauze", "Nog te plannen"], ["laat", "Laat staan"]];
+
+  // 0.5.36: na een nieuwe maaltijd: wat doen we met het avondeten dat die dag al verdeeld stond?
+  function toonAvond(datum, lijst) {
+    if (!$("dlgAvond") || !lijst || !lijst.length) return;
+    avond = { datum, lijst, keuze: {} };
+    const veel = lijst.length > 1;
+    $("avSub").textContent = `Op ${kortDag(datum)} at je iets anders. ` +
+      (veel ? `Kies voor elk van deze ${lijst.length} wat ermee gebeurt, of één keuze voor allemaal.` : "Wat doen we hiermee?");
+    const knoppen = (o) => AV_KEUZES.map(([k, label]) =>
+      `<button class="chip" data-ak="${k}" data-ar="${o.regel_id}" aria-pressed="false">${label}${k === "lege_dag" ? ` (${kortDag(o.lege_dag)})` : ""}</button>`).join("");
+    $("avLijst").innerHTML = (veel ? `<div class="av-alle"><span class="sub">Voor alle ${lijst.length}:</span><div class="rij">${AV_KEUZES.map(([k, label]) =>
+      `<button class="chip" data-akall="${k}">${label}</button>`).join("")}</div></div>` : "") +
+      lijst.map((o) => `<div class="av"><b>${esc(o.naam)}</b>
+        <span class="sub">${esc(o.winkel)} · ${esc(o.categorie)} · dag ${o.dag_nr} van ${o.dagen} · ±${nf(o.kcal_dag)} kcal die dag</span>
+        <div class="rij">${knoppen(o)}</div></div>`).join("");
+    $("avOk").hidden = !veel;
+    $("avOk").disabled = true;
+    $("dlgAvond").classList.add("on");
+  }
+
+  async function pasAvondToe(keuzes) {
+    const datum = avond.datum;
+    $("dlgAvond").classList.remove("on");
+    avond = null;
+    try {
+      const r = await api("api/avondeten/verplaats", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ datum, keuzes }),
+      });
+      const naam = (id) => ((r.resultaat || []).find((x) => x.regel_id === id) || {}).tekst || "";
+      toast(keuzes.length === 1 ? `Avondeten: ${naam(keuzes[0].regel_id)}` : "Avondeten bijgewerkt");
+      await laadAlles();
+    } catch (e) { toast(e.message); }
   }
 
   function renderDagen() {
@@ -417,6 +478,8 @@
   function openMaaltijd() {
     mFotos = [];
     mPortie = 100;
+    mDag = "vandaag";
+    document.querySelectorAll("[data-mdag]").forEach((c) => c.setAttribute("aria-pressed", String(c.dataset.mdag === mDag)));
     $("mt").value = "";
     $("th").innerHTML = "";
     toonSplits(null);
@@ -566,9 +629,10 @@
       vg.disabled = true;
       try {
         const naam = vg.firstChild.textContent;
-        const r = await api(`api/maaltijd/${Number(vg.dataset.vg)}/nog_eens`, { method: "POST" });
+        const r = await api(`api/maaltijd/${Number(vg.dataset.vg)}/nog_eens?datum=${mDag}`, { method: "POST" });
         toonToegevoegd(naam, r);
         laadAlles();
+        if (r.overlap && r.overlap.length) toonAvond(r.datum, r.overlap);
       } catch (e) { toast(e.message); }
       vg.disabled = false;
       return;
@@ -602,6 +666,39 @@
       document.querySelectorAll("[data-bsoort]").forEach((c) => c.setAttribute("aria-pressed", String(c.dataset.bsoort === bSoort)));
       return;
     }
+    if (t.dataset.mdag) {
+      mDag = t.dataset.mdag;
+      document.querySelectorAll("[data-mdag]").forEach((c) => c.setAttribute("aria-pressed", String(c.dataset.mdag === mDag)));
+      return;
+    }
+    if (t.dataset.ak && avond) {
+      const rid = Number(t.dataset.ar);
+      if (avond.lijst.length === 1) { await pasAvondToe([{ regel_id: rid, keuze: t.dataset.ak }]); return; }
+      avond.keuze[rid] = t.dataset.ak;
+      document.querySelectorAll(`[data-ar="${rid}"]`).forEach((c) => c.setAttribute("aria-pressed", String(c.dataset.ak === t.dataset.ak)));
+      $("avOk").disabled = avond.lijst.some((o) => !avond.keuze[o.regel_id]);
+      return;
+    }
+    if (t.dataset.akall && avond) {
+      await pasAvondToe(avond.lijst.map((o) => ({ regel_id: o.regel_id, keuze: t.dataset.akall })));
+      return;
+    }
+    if (t.id === "avOk" && avond) {
+      await pasAvondToe(avond.lijst.map((o) => ({ regel_id: o.regel_id, keuze: avond.keuze[o.regel_id] })));
+      return;
+    }
+    if (t.id === "avX" || t.id === "dlgAvond") { $("dlgAvond").classList.remove("on"); avond = null; return; }
+    if (t.dataset.pl) {
+      t.disabled = true;
+      try {
+        const r = await api(`api/avondeten/${Number(t.dataset.pl)}/inplannen`, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ datum: t.dataset.pld }),
+        });
+        toast(r.tekst);
+        await laadAlles();
+      } catch (e) { toast(e.message); t.disabled = false; }
+      return;
+    }
     if (t.dataset.por) {
       mPortie = Number(t.dataset.por);
       document.querySelectorAll("[data-por]").forEach((c) => c.setAttribute("aria-pressed", String(Number(c.dataset.por) === mPortie)));
@@ -629,13 +726,15 @@
       }
       fd.append("tekst", txt);
       fd.append("portie", String(mPortie));
+      fd.append("datum", mDag);
       fd.append("soorten", JSON.stringify(mFotos.map((f) => f.soort)));
       for (const f of mFotos) fd.append("fotos", f.file);
       $("dlg").classList.remove("on");
       try {
-        await api("api/maaltijd", { method: "POST", body: fd });
-        toast("Maaltijd in wachtrij gezet");
+        const r = await api("api/maaltijd", { method: "POST", body: fd });
+        toast(mDag === "gisteren" ? "Maaltijd van gisteren in wachtrij gezet" : "Maaltijd in wachtrij gezet");
         await laadAlles();
+        if (r.overlap && r.overlap.length) toonAvond(r.datum, r.overlap);
       } catch (e) { toast(e.message); }
       return;
     }
