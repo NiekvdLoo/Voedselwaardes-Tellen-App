@@ -282,6 +282,20 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .zoek:focus-v
 .cmp > div { border-radius: 16px; padding: 12px 14px; font-size: 13.5px; cursor: pointer; background: var(--vlak); box-shadow: inset 0 0 0 1.5px transparent; }
 .cmp > div.on { box-shadow: inset 0 0 0 1.5px var(--acc); background: var(--acc-vlak); }
 
+/* 0.5.36: avondeten verplaatsen en "nog te plannen" */
+.plan { background: var(--card); border-radius: var(--r); box-shadow: var(--schaduw); padding: 14px 20px; margin-top: 12px; }
+.plan h3 { margin: 0 0 6px; font-size: 15px; }
+.plan .pl { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--rule); }
+.plan .pl:first-of-type { border-top: 0; }
+.plan .pl .naam { flex: 1 1 200px; min-width: 0; }
+.plan .pl .naam b { display: block; }
+.plan .pl .chip { min-height: 36px; padding: 6px 12px; }
+.av { padding: 10px 0; border-top: 1px solid var(--rule); }
+.av:first-child { border-top: 0; }
+.av b { display: block; }
+.av .rij { margin-top: 8px; }
+.av-alle { margin: 10px 0 4px; padding: 10px 12px; border-radius: 14px; background: var(--vlak); }
+
 @media (prefers-reduced-motion: reduce) { .toast, .ed { transition: none; } }
 @media (max-width: 860px) {
   .main { grid-template-columns: minmax(0, 1fr); }

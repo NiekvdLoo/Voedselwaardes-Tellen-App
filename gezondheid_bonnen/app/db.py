@@ -115,6 +115,10 @@ def init_db() -> None:
         if "ingevroren_op" not in r_cols:
             # 0.5.33: datum waarop je deze aankoop invroor ('' = niet ingevroren)
             conn.execute("ALTER TABLE regels ADD COLUMN ingevroren_op TEXT NOT NULL DEFAULT ''")
+        # 0.5.36: avondeten verplaatsen (zie duur.py). Lege tekst = niets aangepast, dus bestaande regels blijven gelijk.
+        for kolom in ("start_vast", "overslaan", "pauze_op"):
+            if kolom not in r_cols:
+                conn.execute(f"ALTER TABLE regels ADD COLUMN {kolom} TEXT NOT NULL DEFAULT ''")
 
         conn.execute(
             "INSERT OR IGNORE INTO instellingen (sleutel, waarde) VALUES ('standaard_deel_pct', '50')"

@@ -21,7 +21,7 @@ from .db import (
 )
 from .duur import PRODUCT_DEEL_SQL, dag_detail, dagen_uitleg, effectief_deel, effectieve_dagen_map, weekoverzicht
 from .ha_push import lees_state, start_ha_push_loop, trigger_push
-from . import brievenbus, dag_analyse, twijfel, verwerk, voorraadvragen
+from . import avondeten, brievenbus, dag_analyse, twijfel, verwerk, voorraadvragen
 from .verwerk import get_status, splits_maaltijdtekst, start_worker, voeg_toe_aan_wachtrij
 from .voeding import zoek_off
 
@@ -29,7 +29,7 @@ log = logging.getLogger("bonnen")
 # eigen informatieregels (brievenbus, geheugen) ook in de app-log, naast die van uvicorn
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-VERSIE = "0.5.35"
+VERSIE = "0.5.36"
 app = FastAPI(title="Voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
@@ -349,7 +349,53 @@ def api_week(van: Optional[str] = Query(default=None)) -> Dict[str, Any]:
     else:
         vandaag = date.today()
         start = vandaag - timedelta(days=vandaag.weekday())
-    return weekoverzicht(start)
+    uit = weekoverzicht(start)
+    uit["nog_te_plannen"] = avondeten.gepauzeerd()  # 0.5.36: compact lijstje op de week-kaart
+    return uit
+
+
+def _maaltijd_datum(keuze: str) -> date:
+    """0.5.36: datum van een nieuwe maaltijd: vandaag (standaard) of gisteren."""
+    vandaag = date.today()
+    k = (keuze or "").strip().lower()
+    if k in ("", "vandaag", vandaag.isoformat()):
+        return vandaag
+    if k in ("gisteren", (vandaag - timedelta(days=1)).isoformat()):
+        return vandaag - timedelta(days=1)
+    raise HTTPException(status_code=400, detail="Kies vandaag of gisteren")
+
+
+class AvondVerplaats(BaseModel):
+    datum: str
+    keuzes: List[Dict[str, Any]]
+
+
+@app.post("/api/avondeten/verplaats")
+def api_avondeten_verplaats(body: AvondVerplaats) -> Dict[str, Any]:
+    """Tik-keuze bij overlap: per regel door / lege_dag / pauze / laat."""
+    dag = _maaltijd_datum(body.datum)
+    resultaat = avondeten.verplaats(dag, body.keuzes[:20])
+    trigger_push()
+    return {"resultaat": resultaat}
+
+
+class AvondInplannen(BaseModel):
+    datum: str = ""  # JJJJ-MM-DD, of leeg = eerstvolgende lege dag
+
+
+@app.post("/api/avondeten/{regel_id}/inplannen")
+def api_avondeten_inplannen(regel_id: int, body: AvondInplannen) -> Dict[str, Any]:
+    doel = None
+    if body.datum:
+        try:
+            doel = datetime.strptime(body.datum, "%Y-%m-%d").date()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Ongeldige datum (gebruik JJJJ-MM-DD)")
+    uit = avondeten.inplannen(regel_id, doel)
+    if not uit["ok"]:
+        raise HTTPException(status_code=404, detail=uit["tekst"])
+    trigger_push()
+    return uit
 
 
 def _keer_gekocht(r: Dict[str, Any]) -> int:
@@ -493,7 +539,9 @@ async def api_post_maaltijd(
     soorten: str = Form("[]"),
     fotos: List[UploadFile] = File(default=[]),
     onderdelen: str = Form(""),
+    datum: str = Form(""),
 ) -> Dict[str, Any]:
+    dag = _maaltijd_datum(datum)
     try:
         ond = [o for o in (json.loads(onderdelen) if onderdelen else []) if isinstance(o, dict)][:30]
     except Exception:
@@ -502,12 +550,14 @@ async def api_post_maaltijd(
         soorten_lijst = json.loads(soorten) if soorten else []
     except Exception:
         soorten_lijst = []
-    return await _maak_maaltijd(tekst, portie, soorten_lijst, fotos, ond, [], "zelf toegevoegd")
+    uit = await _maak_maaltijd(tekst, portie, soorten_lijst, fotos, ond, [], "zelf toegevoegd", dag)
+    # 0.5.36: staat er op die dag al ander avondeten verdeeld? Dan kies je in de app wat ermee gebeurt.
+    return {**uit, "datum": dag.isoformat(), "overlap": avondeten.overlap(dag, uit["id"])}
 
 
 async def _maak_maaltijd(
     tekst: str, portie: float, soorten_lijst: List[str], fotos: List[UploadFile],
-    ond: List[Dict[str, Any]], eans: List[str], bron: str,
+    ond: List[Dict[str, Any]], eans: List[str], bron: str, dag: Optional[date] = None,
 ) -> Dict[str, Any]:
     """Maaltijd of snack aanmaken en in de wachtrij zetten (Voeding-app zelf en Home-Hub-app)."""
     if not tekst.strip() and not fotos and not eans:
@@ -523,7 +573,7 @@ async def _maak_maaltijd(
         f_soort = soorten_lijst[idx] if idx < len(soorten_lijst) else "Eten"
         opgeslagen_fotos.append({"soort": f_soort, "pad": doel})
 
-    nu_datum = datetime.now().strftime("%Y-%m-%d")
+    nu_datum = (dag or date.today()).isoformat()
     extra = {"tekst": tekst.strip(), "portie": portie, "fotos": opgeslagen_fotos, "onderdelen": ond}
     if eans:
         extra["eans"] = eans  # in de app gescande barcodes
@@ -579,9 +629,10 @@ def api_vaak_gegeten(dagen: int = Query(60, ge=7, le=365), max_n: int = Query(12
 
 
 @app.post("/api/maaltijd/{bon_id}/nog_eens")
-def api_maaltijd_nog_eens(bon_id: int) -> Dict[str, Any]:
-    """Eén tik: dezelfde maaltijd nog eens, vandaag, met dezelfde onderdelen en grammen. Geen AI nodig."""
-    vandaag = date.today().isoformat()
+def api_maaltijd_nog_eens(bon_id: int, datum: str = Query(default="")) -> Dict[str, Any]:
+    """Eén tik: dezelfde maaltijd nog eens, vandaag (of gisteren), met dezelfde onderdelen en grammen. Geen AI nodig."""
+    dag = _maaltijd_datum(datum)
+    vandaag = dag.isoformat()
     with get_conn() as conn:
         bron = conn.execute("SELECT * FROM bonnen WHERE id = ? AND soort = 'maaltijd' AND status = 'klaar'",
                             (bon_id,)).fetchone()
@@ -610,7 +661,7 @@ def api_maaltijd_nog_eens(bon_id: int) -> Dict[str, Any]:
         if r.get("product_id"):
             geheugen.registreer_gegeten(int(r["product_id"]), vandaag)
     trigger_push()
-    return {"id": nieuw_id, **_maaltijd_samenvatting(nieuw_id)}
+    return {"id": nieuw_id, **_maaltijd_samenvatting(nieuw_id), "datum": vandaag, "overlap": avondeten.overlap(dag, nieuw_id)}
 
 
 class PortiePost(BaseModel):
