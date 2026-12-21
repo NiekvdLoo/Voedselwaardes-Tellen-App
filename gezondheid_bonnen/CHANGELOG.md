@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.38
+- **`analyse.json` in de brievenbus** (`/share/gezondheid/controle/`): een read-only overzicht van de laatste 8 ISO-weken voor de wekelijkse analyse door Antigravity. Dezelfde berekening als de app zelf, geen nieuwe API.
+  - `meta`: wanneer gemaakt, versie, standaard deel en `leren_vanaf`;
+  - `per_dag`: alle 8 macro's van jouw deel, plus `kcal_gok` (uit oranje regels), `kcal_maaltijd` en `kcal_bon`;
+  - `per_week`: totaal en gemiddelde per dag, macro's per categorie en per productgroep, gekochte grammen per categorie en het aantal boodschappenbonnen en maaltijden (een lege week valt meteen op);
+  - `productgroepen`: geleerd verbruik in g per dag, aantal metingen, spreiding, de laatste aankoop met zijn duur en de houdbaarheid;
+  - `regels`: de 50 grootste kcal-dragers per week, met duur en waar die vandaan komt, verplaatsingen (`start_vast`, `overslaan`, `pauze_op`), vriezer, status, reden en deel. Lege velden worden weggelaten;
+  - `nog_te_plannen`: de gepauzeerde regels, met houdbaarheid;
+  - `kwaliteit`: kcal-aandeel per status, twijfel per soort reden, bonnen met een verschil of zonder foto (ook ouder dan 21 dagen), uitschieters (kcal/gewicht ongewoon, prijs wijkt af, meer dan 3.000 kcal) en oranje maaltijden ouder dan 14 dagen;
+  - `voorraad`: wat er nog in huis is.
+- De app schrijft het bestand bij het opstarten (eerste ronde van de brievenbus) en daarna één keer per dag. Met `{"analyse": {}}` in een antwoordbestand schrijft hij hem meteen opnieuw. Een fout in de analyse legt de brievenbus niet stil.
+- Bij een volle maand of twee (2 bonnen van 25 regels per week, 2 maaltijden per dag) is het bestand ongeveer 250 KB.
+- Tests: secties, `per_dag` gelijk aan de app, gok/maaltijd/bon apart, per week, productgroepen, de top 50, nog te plannen, bonnen en maaltijden buiten de 21- en 14-dagengrens, uitschieters, schrijven bij opstarten en per dag, en de omvang.
+
 ## 0.5.37
 - **Brievenbus: productgroep bij een nieuw product uit `regels_aanpassen`.** `nieuw_product.subcategorie` werd genegeerd. Nu krijgt de variant de productgroep (ook als het basisproduct al een andere groep heeft), en een nieuw basisproduct zonder groep krijgt hem ook.
 - **`nieuw_product` werkt in beide paden gelijk.** `regels_aanpassen` en `maaltijd_aanpassen` nemen optioneel `ean`, `houdbaar_dagen`, `nutriscore` en `ingredienten` mee. Een EAN die al bij een ander product hoort, wordt bij een maaltijd niet nog eens gebruikt.
