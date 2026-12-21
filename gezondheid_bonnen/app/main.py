@@ -17,7 +17,8 @@ from pydantic import BaseModel
 
 from . import geheugen
 from .db import (
-    FOTOS_DIR, UPLOADS_DIR, bewaar_verzoek, categorie_norm, get_conn, get_instelling, init_db, set_instelling, verzoek_antwoord,
+    FOTOS_DIR, UPLOADS_DIR, bewaar_verzoek, categorie_norm, get_conn, get_instelling, init_db, set_instelling, verwijder_regel,
+    verzoek_antwoord,
 )
 from .duur import PRODUCT_DEEL_SQL, dag_detail, dagen_uitleg, effectief_deel, effectieve_dagen_map, weekoverzicht
 from .ha_push import lees_state, start_ha_push_loop, trigger_push
@@ -29,7 +30,7 @@ log = logging.getLogger("bonnen")
 # eigen informatieregels (brievenbus, geheugen) ook in de app-log, naast die van uvicorn
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-VERSIE = "0.5.41"
+VERSIE = "0.5.42"
 app = FastAPI(title="Voeding", version=VERSIE)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 INGRESS_IP = os.environ.get("BONNEN_INGRESS_IP", "172.30.32.2")  # Supervisor (HA-ingress, met HA-login)
@@ -750,18 +751,11 @@ def api_delete_bon(bon_id: int) -> Dict[str, Any]:
 @app.delete("/api/regel/{regel_id}")
 def api_delete_regel(regel_id: int) -> Dict[str, Any]:
     """Eén regel (product van een bon of onderdeel van een maaltijd) verwijderen. Het productgeheugen blijft."""
-    with get_conn() as conn:
-        r = conn.execute("SELECT bon_id FROM regels WHERE id = ?", (regel_id,)).fetchone()
-        if not r:
-            raise HTTPException(status_code=404, detail="Regel niet gevonden")
-        conn.execute("DELETE FROM regels WHERE id = ?", (regel_id,))
-        over = conn.execute("SELECT COUNT(*) AS n FROM regels WHERE bon_id = ?", (r["bon_id"],)).fetchone()["n"]
-        b = conn.execute("SELECT soort FROM bonnen WHERE id = ?", (r["bon_id"],)).fetchone()
-        bon_weg = bool(b and b["soort"] == "maaltijd" and over == 0)
-        if bon_weg:
-            conn.execute("DELETE FROM bonnen WHERE id = ?", (r["bon_id"],))
+    uit = verwijder_regel(regel_id)  # 0.5.42: dezelfde functie als regels_verwijderen in de brievenbus
+    if uit is None:
+        raise HTTPException(status_code=404, detail="Regel niet gevonden")
     trigger_push()
-    return {"ok": True, "bon_verwijderd": bon_weg}
+    return {"ok": True, "bon_verwijderd": uit["bon_verwijderd"]}
 
 
 class Meetellen(BaseModel):

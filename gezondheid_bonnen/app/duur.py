@@ -34,8 +34,10 @@ VASTE_STANDAARDEN: Dict[str, int] = {
     "Sauzen": 21,
     "Snack": 3,
     "Drinken": 7,
-    "Maaltijd": 1,
+    "Maaltijd": 7,  # 0.5.42: bonregels (kant-en-klaar, diepvries); was 1. Maaltijden die je zelf invoert blijven 1 dag
 }
+
+MAALTIJD_HAND_DAGEN = 1  # 0.5.42: handmatig ingevoerde maaltijden/snacks (hand_toegevoegd), los van VASTE_STANDAARDEN
 
 
 MACROS = ("kcal", "eiwit", "kh", "suiker", "vet", "verzadigd", "vezel", "zout")
@@ -402,7 +404,7 @@ def effectieve_dagen_map(rijen: List[Dict[str, Any]], geleerd: Optional[Dict[int
         elif r["dagen"] is not None and r["dagen"] > 0:
             result[rid] = int(r["dagen"])
         elif r.get("hand_toegevoegd"):
-            result[rid] = 1
+            result[rid] = MAALTIJD_HAND_DAGEN  # los van de categorie: een gegeten maaltijd telt op één dag
         elif r["categorie"] in VERSE_MAX:
             result[rid] = verse.get(rid, VERSE_MAX[r["categorie"]])
         else:

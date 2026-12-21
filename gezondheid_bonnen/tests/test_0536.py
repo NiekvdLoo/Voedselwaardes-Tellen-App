@@ -216,7 +216,9 @@ def test_geen_overlap_voor_andere_categorie_of_deel_nul(ingress):
 
 def test_nog_eens_met_overlap(ingress):
     bron = maak_bon(_d(-3), winkel="Uit eten / snack", soort="maaltijd")
-    maak_regel(bron, "Pizza", gewicht_g=300, kcal=250, categorie="Maaltijd")
+    pizza = maak_regel(bron, "Pizza", gewicht_g=300, kcal=250, categorie="Maaltijd")
+    with db.get_conn() as conn:  # 0.5.42: zoals in de app is een maaltijdregel hand_toegevoegd (1 dag)
+        conn.execute("UPDATE regels SET hand_toegevoegd = 1 WHERE id = ?", (pizza,))
     rid = _vlees(_d(-1), 1)
     r = ingress.post(f"/api/maaltijd/{bron}/nog_eens?datum=gisteren").json()
     assert r["datum"] == _d(-1)

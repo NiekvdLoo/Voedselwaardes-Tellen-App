@@ -8,7 +8,7 @@
     Zuivel: "tot volgende zuivel, max 7 d", Brood: "tot volgend brood, max 4 d", Vlees: "tot volgend vlees, max 7 d",
     Vis: "tot volgende vis, max 7 d", "Groente/fruit": "tot volgende groente/fruit, max 7 d", Eieren: "10 d",
     Beleg: "21 d", Droog: "30 d", "Suiker/meel/olie": "120 d", Kruiden: "90 d", Kruidenmix: "1 keer",
-    Sauzen: "21 d", Snack: "3 d", Drinken: "7 d", Maaltijd: "1 d",
+    Sauzen: "21 d", Snack: "3 d", Drinken: "7 d", Maaltijd: "7 d (zelf ingevoerde maaltijd: 1 d)",
   };
   const BRON = {
     hand: ["door jou bevestigd", "var(--acc)"], etiket: ["etiketfoto", "var(--gr-dot)"],
