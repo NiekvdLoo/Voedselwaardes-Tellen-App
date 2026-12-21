@@ -34,7 +34,7 @@ UITLEG = (
     "nieuw bestand antwoord_<JJJJMMDDuummss>_<id>.json in deze map, met: "
     '{"producten": [{"id": .., "actie": "bijwerken", "velden": {..}, "bron_url": "..", "regels_bijwerken": true}]}. '
     "Acties: 'bijwerken' (velden: naam, merk, winkel, categorie, subcategorie, gewicht_g, kcal, eiwit, kh, suiker, "
-    "vet, verzadigd, vezel, zout per 100 g; optioneel houdbaar_dagen, nutriscore (a-e), ingredienten (max. 500 tekens), nova_groep (1-4), allergenen, additieven, keurmerken (lijsten), green_score (a-plus, a-f), meta_bron (winkel of off) en meta_bron_url; een ongeldige waarde staat in het resultaat onder genegeerd, de rest gaat door), 'vraag' (met \"vraag\": \"..\" voor Niek; het product gaat 30 dagen van "
+    "vet, verzadigd, vezel, zout per 100 g; optioneel houdbaar_dagen, nutriscore (a-e), ingredienten (max. 500 tekens), nova_groep (1-4), allergenen, additieven, keurmerken (lijsten), green_score (a-plus, a-f), meta_bron (winkel, off of definitie; winkel en definitie worden niet door OFF overschreven) en meta_bron_url; een ongeldige waarde staat in het resultaat onder genegeerd, de rest gaat door), 'vraag' (met \"vraag\": \"..\" voor Niek; het product gaat 30 dagen van "
     "de lijst), 'bonfoto' (met \"bon_id\": ..; de app zet de foto binnen een minuut in bonfotos/). "
     "Binnen een minuut staat het resultaat in verwerkt/ en is het product van deze lijst af. "
     "subcategorie = de productgroep (bijv. Wortels, Hartige taart, Instant noedels, Eiwitpoeder): controleer of die "
@@ -68,6 +68,11 @@ UITLEG = (
     'Daarna altijd: {"bon_gecontroleerd": {"bon_id": .., "totaal": 40.36, "opmerking": ".."}} (totaal = het bedrag '
     "incl. btw dat op de bon staat; de bon gaat dan van de lijst; optioneel ook \"winkel\" en \"datum\"). "
     "regels_aanpassen kan ook \"dagen\" zetten (hoe lang een product meegaat). "
+    'Categorie van bonregels gelijkzetten met hun product: {"regels_categorie_gelijk": {"product_ids": [..], "proefrun": true}} '
+    "(proefrun=true toont alleen wat er zou veranderen; maaltijdregels en regels van Niek blijven staan; een product op 'Droog' "
+    "wordt overgeslagen tenzij het id ook in \"droog_toegestaan\" staat). Een nieuw_product in regels_aanpassen zet de categorie "
+    "ook op die bonregel. Basisproducten bekijken (alleen lezen): {\"basis_producten\": {\"zoek\": \"..\"}} "
+    "(standaard alleen gecontroleerde; \"alle\": true voor alle). "
     "analyse.json in deze map = read-only overzicht van 8 weken (inname per dag en week, per categorie en productgroep, "
     "duur per productgroep, grootste kcal-dragers, nog te plannen, kwaliteit, voorraad); de app schrijft hem bij het "
     'opstarten en elke dag opnieuw, of meteen met {"analyse": {}}. '
@@ -461,9 +466,16 @@ def regels_aanpassen(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             g = {"omschrijving": r.get("bonnaam") or r["naam"], "naam_voluit": str(np_["naam"]).strip(),
                  "merk": str(np_.get("merk") or ""), "generiek": str(np_.get("generiek") or np_["naam"]),
                  "subcategorie": extra.get("subcategorie", "")}  # 0.5.37: productgroep werd hier vergeten
-            v = geheugen.leer_nieuw_uit_bon(g, winkel, categorie_norm(np_.get("categorie"), r["categorie"]),
+            # 0.5.41: een geldige categorie gaat naar de variant én naar deze regel; een onbekende wordt gemeld
+            cat_np = categorie_norm(np_.get("categorie"), "")
+            if cat_np:
+                extra["categorie"] = cat_np
+                sets["categorie"] = cat_np
+            elif str(np_.get("categorie") or "").strip():
+                meldingen.append(f"categorie '{np_['categorie']}' onbekend; de regel houdt '{r['categorie']}'")
+            v = geheugen.leer_nieuw_uit_bon(g, winkel, cat_np or categorie_norm(r["categorie"], "Droog"),
                                             float(np_["gewicht_g"]) * n, n, macro, "antigravity", ean=ean if ean.isdigit() else "")
-            # ook op de variant zelf: het basisproduct kan al een andere productgroep hebben
+            # ook op de variant zelf: het basisproduct kan al een andere productgroep of categorie hebben
             geheugen.werk_bij(v["id"], {"naam": str(np_["naam"]).strip(), "gewicht_g": float(np_["gewicht_g"]), **macro, **extra},
                               "antigravity", bron_url=str(np_.get("bron_url") or ""))
             it = {**it, "product_id": v["id"]}
@@ -503,6 +515,77 @@ def regels_aanpassen(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                                       (rid,)).fetchone())
         uit.append({"regel_id": rid, "nu": nieuw, **({"meldingen": meldingen} if meldingen else {})})
     return uit
+
+
+def regels_categorie_gelijk(opdracht: Any) -> Dict[str, Any]:
+    """0.5.41: de categorie van bestaande bonregels gelijktrekken met die van hun (gecorrigeerde) product.
+    {"product_ids": [..], "proefrun": true, "droog_toegestaan": [..]}. Alleen regels.categorie verandert: gewicht,
+    voedingswaarden, productgroep en duren blijven staan (de standaardduur van de categorie kan wel meeschuiven).
+    Maaltijdregels (hand_toegevoegd) en regels van Niek zelf (eigen waarden of status hand) worden overgeslagen.
+    Een product op 'Droog' (ook de oude standaardwaarde van varianten) telt alleen als zijn id in droog_toegestaan staat."""
+    if not isinstance(opdracht, dict) or not isinstance(opdracht.get("product_ids"), list):
+        return {"fout": "geef {\"product_ids\": [..], \"proefrun\": true}"}
+    proefrun = opdracht.get("proefrun", True) is not False  # zonder proefrun: eerst proef, voor de zekerheid
+    droog_ok = {int(x) for x in (opdracht.get("droog_toegestaan") or []) if str(x).strip().isdigit()}
+    uit: Dict[str, Any] = {"proefrun": proefrun, "regels": [], "meldingen": [],
+                           "overgeslagen": {"maaltijd": 0, "door_niek": 0}}
+    for x in opdracht["product_ids"]:
+        try:
+            pid = int(x)
+        except (TypeError, ValueError):
+            uit["meldingen"].append(f"product_id '{x}' is geen getal")
+            continue
+        p = geheugen.product(pid)
+        if not p:
+            uit["meldingen"].append(f"product {pid} bestaat niet")
+            continue
+        cat = categorie_norm(p.get("categorie"), "")
+        if not cat:
+            uit["meldingen"].append(f"product {pid} ({p['naam']}) heeft geen vaste categorie ('{p.get('categorie')}'); "
+                                    "zet hem eerst met bijwerken")
+            continue
+        if cat == "Droog" and pid not in droog_ok:
+            uit["meldingen"].append(f"product {pid} ({p['naam']}) staat op 'Droog' (mogelijk de oude standaardwaarde); "
+                                    "niet gebruikt. Klopt Droog, zet het id in droog_toegestaan; anders eerst bijwerken")
+            continue
+        with get_conn() as conn:
+            rijen = [dict(r) for r in conn.execute(
+                "SELECT * FROM regels WHERE product_id = ? AND categorie != ? ORDER BY id", (pid, cat))]
+            for r in rijen:
+                if r["hand_toegevoegd"]:
+                    uit["overgeslagen"]["maaltijd"] += 1
+                    continue
+                if r.get("eigen_waarden") or r["status"] == "hand":
+                    uit["overgeslagen"]["door_niek"] += 1
+                    continue
+                uit["regels"].append({"regel_id": r["id"], "product_id": pid, "naam": r["naam"],
+                                      "oude_categorie": r["categorie"], "nieuwe_categorie": cat})
+                if not proefrun:
+                    conn.execute("UPDATE regels SET categorie = ? WHERE id = ?", (cat, r["id"]))
+    uit["aantal"] = len(uit["regels"])
+    if not uit["meldingen"]:
+        uit.pop("meldingen")
+    return uit
+
+
+BASIS_MAX = 400
+
+
+def basis_producten(opdracht: Any) -> Dict[str, Any]:
+    """0.5.41: read-only lijst van basisproducten, om ze bij maaltijden op product_id te hergebruiken.
+    {"zoek": "wortel", "alle": false}: standaard alleen gecontroleerde basisproducten; zoek = stukje van de naam."""
+    opdracht = opdracht if isinstance(opdracht, dict) else {}
+    zoek = geheugen.norm_naam(str(opdracht.get("zoek") or ""))
+    alle = bool(opdracht.get("alle"))
+    lijst = []
+    for p in sorted(geheugen.alle_basis(), key=lambda b: (b["naam_norm"], b["id"])):
+        if not alle and not geheugen._is_gecontroleerd(p):
+            continue
+        if zoek and zoek not in p["naam_norm"] and zoek not in str(p.get("subcategorie") or "").lower():
+            continue
+        lijst.append({"id": p["id"], "naam": p["naam"], "categorie": p["categorie"], "subcategorie": p["subcategorie"],
+                      "soort": p["soort"], "bron": p["bron"], "kcal": p["kcal"], "keer_gegeten": p["keer_gegeten"]})
+    return {"aantal": len(lijst), "producten": lijst[:BASIS_MAX], "afgekapt": len(lijst) > BASIS_MAX}
 
 
 MAALTIJD_DAGEN = 14
@@ -773,6 +856,10 @@ def _verwerk_antwoord(data: Dict[str, Any]) -> Dict[str, Any]:
         speciaal["maaltijdfoto"] = maaltijdfoto(data["maaltijdfoto"])
     if isinstance(data.get("maaltijd_aanpassen"), list):
         speciaal["maaltijd_aanpassen"] = maaltijd_aanpassen(data["maaltijd_aanpassen"])
+    if "regels_categorie_gelijk" in data:
+        speciaal["regels_categorie_gelijk"] = regels_categorie_gelijk(data["regels_categorie_gelijk"])  # 0.5.41
+    if "basis_producten" in data:
+        speciaal["basis_producten"] = basis_producten(data["basis_producten"])
     if "analyse_vragen" in data:
         # 0.5.40: gerichte vragen van de wekelijkse analyse voor Home-Hub
         speciaal["analyse_vragen"] = analyse_vragen.stel(data["analyse_vragen"])
