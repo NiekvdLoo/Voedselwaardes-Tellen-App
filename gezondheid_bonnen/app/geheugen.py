@@ -892,11 +892,32 @@ def leer_nieuw_uit_bon(g: Dict[str, Any], winkel: str, categorie: str, gewicht_g
     return variant
 
 
+INGREDIENTEN_MAX = 500  # tekens, net als bij Open Food Facts (zet_off_info)
+
+
+def schoon_metavelden(velden: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+    """0.5.37: Nutri-Score (a-e, kleine letter; leeg = wissen) en ingrediënten (ingekort tot 500 tekens) controleren.
+    Geeft (velden, genegeerd): een ongeldige Nutri-Score valt weg en staat in genegeerd, zodat de brievenbus het kan melden."""
+    uit = dict(velden)
+    genegeerd: List[str] = []
+    if "nutriscore" in uit:
+        ns = str(uit["nutriscore"] or "").strip().lower()
+        if ns in ("", "a", "b", "c", "d", "e"):
+            uit["nutriscore"] = ns
+        else:
+            uit.pop("nutriscore")
+            genegeerd.append(f"nutriscore '{velden['nutriscore']}' (alleen a-e)")
+    if "ingredienten" in uit:
+        uit["ingredienten"] = " ".join(str(uit["ingredienten"] or "").split())[:INGREDIENTEN_MAX]
+    return uit, genegeerd
+
+
 def werk_bij(pid: int, velden: Dict[str, Any], bron: str, bron_url: str = "", forceer: bool = False) -> Dict[str, Any]:
     """Velden bijwerken met respect voor de rangorde. Geeft de gewijzigde velden terug."""
     p = product(pid)
     if not p:
         return {}
+    velden, _ = schoon_metavelden(velden)
     ai = dict(p["ai_velden"])
     door = {"ai_nuc": "nuc", "antigravity": "antigravity"}.get(bron)
     gewijzigd: Dict[str, Any] = {}
@@ -932,7 +953,8 @@ def werk_bij(pid: int, velden: Dict[str, Any], bron: str, bron_url: str = "", fo
     veld_map = {"naam": "naam", "merk": "merk", "winkel": "winkel", "categorie": "categorie",
                 "subcategorie": "subcategorie", "soort": "soort", "gewicht_g": "gewicht_g", "portie_g": "portie_g",
                 "portie_tekst": "portie_tekst", "deel_pct": "deel_pct", "ean": "ean", "artikelcode": "artikelcode",
-                "basis_id": "basis_id", "houdbaar_dagen": "houdbaar_dagen"}
+                "basis_id": "basis_id", "houdbaar_dagen": "houdbaar_dagen",
+                "nutriscore": "nutriscore", "ingredienten": "ingredienten"}  # 0.5.37
     for k, kol in veld_map.items():
         if k not in velden:
             continue
@@ -1349,6 +1371,12 @@ def csv_export() -> str:
     return "﻿" + buf.getvalue()
 
 
+def metavelden(p: Dict[str, Any]) -> Dict[str, Any]:
+    """Houdbaarheid, Nutri-Score en ingrediënten van een product, voor de export naar de brievenbus (0.5.37)."""
+    return {"houdbaar_dagen": p.get("houdbaar_dagen"), "nutriscore": p.get("nutriscore") or "",
+            "ingredienten": p.get("ingredienten") or ""}
+
+
 def controle_export() -> Dict[str, Any]:
     with get_conn() as conn:
         alle = [_rij(r) for r in conn.execute("SELECT * FROM producten").fetchall()]
@@ -1363,7 +1391,8 @@ def controle_export() -> Dict[str, Any]:
     return {
         "uitleg": "Controleer per product de velden met bron 'nuc'. Stuur terug via POST /api/producten/controle_import "
                   "als {\"producten\": [{\"id\": .., \"velden\": {..}, \"bron_url\": \"..\", \"regels_bijwerken\": true}]}. Velden: naam, merk, winkel, "
-                  "categorie, subcategorie, gewicht_g, kcal, eiwit, kh, suiker, vet, verzadigd, vezel, zout (per 100 g).",
+                  "categorie, subcategorie, gewicht_g, kcal, eiwit, kh, suiker, vet, verzadigd, vezel, zout (per 100 g), "
+                  "houdbaar_dagen, nutriscore (a-e), ingredienten (max. 500 tekens).",
         "producten": [{
             "id": p["id"], "niveau": p["niveau"], "basis": basis_naam.get(p["basis_id"]) if p["basis_id"] else None,
             "naam": p["naam"], "merk": p["merk"], "winkel": p["winkel"], "categorie": p["categorie"],
@@ -1372,6 +1401,7 @@ def controle_export() -> Dict[str, Any]:
             "waarden_per_100g": {k: p[k] for k in MACRO_KEYS}, "bron": p["bron"], "ai_velden": p["ai_velden"],
             "controle_gevraagd": bool(p["controle_gevraagd"]), "bonnamen": bn.get(p["id"], []),
             "eigen_waarden": bool(p.get("eigen_waarden", 0)),
+            **metavelden(p),  # 0.5.37: zodat Antigravity ziet wat er al staat
         } for p in te_controleren],
     }
 

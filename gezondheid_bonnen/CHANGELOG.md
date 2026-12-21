@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.37
+- **Brievenbus: productgroep bij een nieuw product uit `regels_aanpassen`.** `nieuw_product.subcategorie` werd genegeerd. Nu krijgt de variant de productgroep (ook als het basisproduct al een andere groep heeft), en een nieuw basisproduct zonder groep krijgt hem ook.
+- **`nieuw_product` werkt in beide paden gelijk.** `regels_aanpassen` en `maaltijd_aanpassen` nemen optioneel `ean`, `houdbaar_dagen`, `nutriscore` en `ingredienten` mee. Een EAN die al bij een ander product hoort, wordt bij een maaltijd niet nog eens gebruikt.
+- **`bijwerken` kent `nutriscore` en `ingredienten`.** Nutri-Score alleen `a` tot `e` (kleine letter, leeg = wissen); een ongeldige waarde wordt overgeslagen en staat onder `genegeerd` in het resultaat. Ingrediënten worden ingekort tot 500 tekens, net als bij Open Food Facts. In de app zelf blijven ze alleen-lezen.
+- **`te_controleren.json` → `producten`** bevat nu ook `houdbaar_dagen`, `nutriscore` en `ingredienten`, zodat Antigravity ziet wat er al staat.
+- Tests: productgroep bij `nieuw_product` (ook bij een basisproduct met een andere groep), de optionele velden in beide paden, Nutri-Score-validatie, de limiet op ingrediënten en de nieuwe exportvelden.
+
 ## 0.5.36
 - **Avondeten verplaatsen als je iets anders at.** Geen weekmenu: de boodschappen blijven verdeeld over hun duur.
   - Bij een nieuwe maaltijd kies je **Vandaag** of **Gisteren** (standaard Vandaag), ook bij "Vaak gegeten".

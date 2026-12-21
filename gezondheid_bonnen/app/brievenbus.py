@@ -34,7 +34,7 @@ UITLEG = (
     "nieuw bestand antwoord_<JJJJMMDDuummss>_<id>.json in deze map, met: "
     '{"producten": [{"id": .., "actie": "bijwerken", "velden": {..}, "bron_url": "..", "regels_bijwerken": true}]}. '
     "Acties: 'bijwerken' (velden: naam, merk, winkel, categorie, subcategorie, gewicht_g, kcal, eiwit, kh, suiker, "
-    "vet, verzadigd, vezel, zout per 100 g), 'vraag' (met \"vraag\": \"..\" voor Niek; het product gaat 30 dagen van "
+    "vet, verzadigd, vezel, zout per 100 g; optioneel houdbaar_dagen, nutriscore (a-e), ingredienten (max. 500 tekens)), 'vraag' (met \"vraag\": \"..\" voor Niek; het product gaat 30 dagen van "
     "de lijst), 'bonfoto' (met \"bon_id\": ..; de app zet de foto binnen een minuut in bonfotos/). "
     "Binnen een minuut staat het resultaat in verwerkt/ en is het product van deze lijst af. "
     "subcategorie = de productgroep (bijv. Wortels, Hartige taart, Instant noedels, Eiwitpoeder): controleer of die "
@@ -47,15 +47,16 @@ UITLEG = (
     "nieuwe gewicht vanzelf. Klopt een losse bonregel niet (verkeerd gewicht, aantal of verkeerd product gekoppeld): "
     '{"regels_aanpassen": [{"regel_id": .., "naam_bevat": "..", "gewicht_g": .., "aantal": .., "product_id": ..}]} '
     "(alleen de velden die moeten veranderen; naam_bevat = een stukje van de bonnaam, als controle). Hoort de bonnaam "
-    'bij een product dat nog niet bestaat: "nieuw_product": {"naam", "merk", "categorie", "gewicht_g" (per stuk), '
-    '"kcal", "eiwit", "kh", "suiker", "vet", "verzadigd", "vezel", "zout" (per 100 g), "bron_url"} in plaats van product_id; '
+    'bij een product dat nog niet bestaat: "nieuw_product": {"naam", "merk", "categorie", "subcategorie", "gewicht_g" (per stuk), '
+    '"kcal", "eiwit", "kh", "suiker", "vet", "verzadigd", "vezel", "zout" (per 100 g), "bron_url"; optioneel "ean", '
+    '"houdbaar_dagen", "nutriscore", "ingredienten"} in plaats van product_id; '
     "de bonnaam gaat dan voortaan naar dat product. "
     'Alle regels van een bon bekijken: {"bon_regels": {"bon_id": ..}}. '
     "maaltijden = geschatte maaltijden/snacks (tekst van Niek, foto's, onderdelen). Foto's bekijken: "
     '{"maaltijdfoto": {"bon_id": ..}} (kopie in bonfotos/). Onderdelen vervangen: {"maaltijd_aanpassen": [{"bon_id": .., '
     '"tekst_bevat": "..", "onderdelen": [{"naam": "Pistolet", "gram": 120, "product_id": ..}], "zeker": true, '
     '"toelichting": "2 x 60 g"}]} (per onderdeel product_id of "nieuw_product": {naam, categorie, subcategorie, 8 waarden '
-    'per 100 g, bron_url}); zeker=true wordt groen, false blijft oranje. Regels met door_niek=true blijven altijd staan; '
+    'per 100 g, bron_url; optioneel ean, houdbaar_dagen, nutriscore, ingredienten}); zeker=true wordt groen, false blijft oranje. Regels met door_niek=true blijven altijd staan; '
     'met "vervang_regel_ids" vervang je alleen die regels. '
     "bonnen_controleren = boodschappenbonnen die nog niet tegen de bonfoto zijn gelegd (verschil > 0: de regels tellen "
     "niet op tot het totaal, er mist waarschijnlijk een product van ongeveer dat bedrag). Foto: "
@@ -73,6 +74,30 @@ def _schrijf_atomisch(pad: str, data: Any) -> None:
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
     os.replace(tmp, pad)
+
+
+def _extra_velden(np_: Dict[str, Any], met_ean: bool) -> Dict[str, Any]:
+    """0.5.37: optionele velden van een nieuw_product, gelijk voor regels_aanpassen en maaltijd_aanpassen:
+    subcategorie (productgroep), houdbaar_dagen, nutriscore, ingredienten en (alleen waar nodig) ean.
+    Een EAN die al bij een ander product hoort, wordt niet nog eens gebruikt."""
+    velden: Dict[str, Any] = {}
+    if str(np_.get("subcategorie") or "").strip():
+        velden["subcategorie"] = " ".join(str(np_["subcategorie"]).split())
+    try:
+        houdbaar = int(np_.get("houdbaar_dagen") or 0)
+    except (TypeError, ValueError):
+        houdbaar = 0
+    if houdbaar > 0:
+        velden["houdbaar_dagen"] = min(houdbaar, 3650)
+    for k in ("nutriscore", "ingredienten"):
+        if str(np_.get(k) or "").strip():
+            velden[k] = np_[k]
+    ean = str(np_.get("ean") or "").strip()
+    if met_ean and ean.isdigit():
+        with get_conn() as conn:
+            if not conn.execute("SELECT 1 FROM producten WHERE ean = ?", (ean,)).fetchone():
+                velden["ean"] = ean
+    return velden
 
 
 def _open_vragen() -> Dict[int, Dict[str, str]]:
@@ -113,7 +138,8 @@ def maak_lijst() -> Dict[str, Any]:
                               "winkel": p["winkel"], "categorie": p["categorie"],
                               "subcategorie": geheugen.productgroep_van(p), "gewicht_g": p["gewicht_g"],
                               "ean": p["ean"], "waarden_per_100g": {k: p[k] for k in geheugen.MACRO_KEYS},
-                              "bron": p["bron"], "eigen_waarden": bool(p.get("eigen_waarden")), "bonnamen": []}
+                              "bron": p["bron"], "eigen_waarden": bool(p.get("eigen_waarden")), "bonnamen": [],
+                              **geheugen.metavelden(p)}
     lijst = []
     for pid, p in sorted(producten.items()):
         if pid in vragen:
@@ -386,11 +412,14 @@ def regels_aanpassen(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 uit.append({"regel_id": rid, "fout": "nieuw_product mist naam, gewicht_g of kcal; niets veranderd"})
                 continue
             n = max(1, int(it.get("aantal") or r["aantal"] or 1))
+            extra = _extra_velden(np_, met_ean=False)  # de EAN gaat al via leer_nieuw_uit_bon mee
             g = {"omschrijving": r.get("bonnaam") or r["naam"], "naam_voluit": str(np_["naam"]).strip(),
-                 "merk": str(np_.get("merk") or ""), "generiek": str(np_.get("generiek") or np_["naam"])}
+                 "merk": str(np_.get("merk") or ""), "generiek": str(np_.get("generiek") or np_["naam"]),
+                 "subcategorie": extra.get("subcategorie", "")}  # 0.5.37: productgroep werd hier vergeten
             v = geheugen.leer_nieuw_uit_bon(g, winkel, categorie_norm(np_.get("categorie"), r["categorie"]),
                                             float(np_["gewicht_g"]) * n, n, macro, "antigravity", ean=str(np_.get("ean") or ""))
-            geheugen.werk_bij(v["id"], {"naam": str(np_["naam"]).strip(), "gewicht_g": float(np_["gewicht_g"]), **macro},
+            # ook op de variant zelf: het basisproduct kan al een andere productgroep hebben
+            geheugen.werk_bij(v["id"], {"naam": str(np_["naam"]).strip(), "gewicht_g": float(np_["gewicht_g"]), **macro, **extra},
                               "antigravity", bron_url=str(np_.get("bron_url") or ""))
             it = {**it, "product_id": v["id"]}
             if not it.get("gewicht_g"):
@@ -631,9 +660,7 @@ def maaltijd_aanpassen(items: List[Any]) -> List[Dict[str, Any]]:
                 pnaam = " ".join(str(np_.get("naam") or naam).split())
                 p = geheugen.maak_basis(pnaam, cat, macro, "antigravity",
                                         soort="gerecht" if cat in ("Maaltijd", "Snack") else "product", ai_door="antigravity")
-                velden: Dict[str, Any] = dict(macro)
-                if np_.get("subcategorie"):
-                    velden["subcategorie"] = str(np_["subcategorie"])
+                velden: Dict[str, Any] = {**macro, **_extra_velden(np_, met_ean=True)}
                 geheugen.werk_bij(p["id"], velden, "antigravity", str(np_.get("bron_url") or ""))
                 p = geheugen.product(p["id"]) or p
             else:
@@ -738,6 +765,9 @@ def _verwerk_antwoord(data: Dict[str, Any]) -> Dict[str, Any]:
             if not isinstance(it.get("velden"), dict) or not it["velden"]:
                 uit["overgeslagen"].append({"id": pid, "reden": "geen velden"})
                 continue
+            _, genegeerd = geheugen.schoon_metavelden(it["velden"])
+            if genegeerd:
+                uit.setdefault("genegeerd", []).append({"id": pid, "velden": genegeerd})
             bijwerken.append({"id": pid, "velden": it["velden"], "bron_url": str(it.get("bron_url") or ""),
                               "regels_bijwerken": bool(it.get("regels_bijwerken", True))})
             uit["bijgewerkt"].append(pid)
