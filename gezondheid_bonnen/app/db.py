@@ -2,7 +2,7 @@
 import os
 import sqlite3
 import time
-from typing import Optional
+from typing import Any, Dict, Optional
 
 DB_PAD = os.environ.get("BONNEN_DB", "/data/bonnen.db")
 UPLOADS_DIR = os.environ.get("BONNEN_UPLOADS", "/data/uploads")
@@ -264,3 +264,20 @@ def _verwijder_bestand(pad: str) -> None:
             os.remove(pad)
     except OSError:
         pass
+
+
+def verwijder_regel(regel_id: int) -> Optional[Dict[str, Any]]:
+    """Eén regel verwijderen (zelfde logica als de knop in de app, 0.5.42 ook voor de brievenbus).
+    Een maaltijd zonder regels verdwijnt mee. Geeft None als de regel niet bestaat, anders {"bon_verwijderd": ..}.
+    Het productgeheugen blijft staan."""
+    with get_conn() as conn:
+        r = conn.execute("SELECT bon_id FROM regels WHERE id = ?", (regel_id,)).fetchone()
+        if not r:
+            return None
+        conn.execute("DELETE FROM regels WHERE id = ?", (regel_id,))
+        over = conn.execute("SELECT COUNT(*) AS n FROM regels WHERE bon_id = ?", (r["bon_id"],)).fetchone()["n"]
+        b = conn.execute("SELECT soort FROM bonnen WHERE id = ?", (r["bon_id"],)).fetchone()
+        bon_weg = bool(b and b["soort"] == "maaltijd" and over == 0)
+        if bon_weg:
+            conn.execute("DELETE FROM bonnen WHERE id = ?", (r["bon_id"],))
+    return {"bon_verwijderd": bon_weg}

@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import analyse, analyse_vragen, geheugen
-from .db import FOTOS_DIR, UPLOADS_DIR, categorie_norm, get_conn, get_instelling, set_instelling
+from .db import FOTOS_DIR, UPLOADS_DIR, categorie_norm, get_conn, get_instelling, set_instelling, verwijder_regel
 
 log = logging.getLogger("brievenbus")
 
@@ -67,7 +67,10 @@ UITLEG = (
     '"naam_voluit": "..", "generiek": "..", "aantal": 2, "bedrag": 6.38, "gewicht_per_stuk_g": 1000}}. '
     'Daarna altijd: {"bon_gecontroleerd": {"bon_id": .., "totaal": 40.36, "opmerking": ".."}} (totaal = het bedrag '
     "incl. btw dat op de bon staat; de bon gaat dan van de lijst; optioneel ook \"winkel\" en \"datum\"). "
-    "regels_aanpassen kan ook \"dagen\" zetten (hoe lang een product meegaat). "
+    "regels_aanpassen kan ook \"dagen\" zetten (hoe lang een product meegaat), \"deel_pct\" (Niek's deel, 0-100, null = "
+    "standaard) en \"prijs\" (>= 0); het resultaat noemt dan oud_deel_pct/nieuw_deel_pct en oude_prijs/nieuwe_prijs. "
+    'Een bonregel verwijderen: {"regels_verwijderen": [{"regel_id": .., "bon_id": .., "naam_bevat": "..", "proefrun": true}]} '
+    "(zonder proefrun=false alleen een proef; nooit maaltijdregels of regels van Niek; het resultaat bevat de hele regel). "
     'Categorie van bonregels gelijkzetten met hun product: {"regels_categorie_gelijk": {"product_ids": [..], "proefrun": true}} '
     "(proefrun=true toont alleen wat er zou veranderen; maaltijdregels en regels van Niek blijven staan; een product op 'Droog' "
     "wordt overgeslagen tenzij het id ook in \"droog_toegestaan\" staat). Een nieuw_product in regels_aanpassen zet de categorie "
@@ -501,19 +504,46 @@ def regels_aanpassen(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             sets["aantal"] = max(1, int(it["aantal"]))
         if it.get("dagen"):
             sets["dagen"] = max(1, min(365, int(it["dagen"])))  # hoe lang het meegaat (bijv. een cadeau zonder bon)
+        # 0.5.42: jouw deel (0-100 %, null = terug naar de standaard) en de prijs (>= 0); ongeldig = melding
+        wijziging: Dict[str, Any] = {}
+        if "deel_pct" in it:
+            d = it["deel_pct"]
+            if d is None:
+                sets["deel_pct"] = None
+            else:
+                try:
+                    d = float(d)
+                except (TypeError, ValueError):
+                    d = -1.0
+                if 0 <= d <= 100:
+                    sets["deel_pct"] = round(d, 1)
+                else:
+                    meldingen.append(f"deel_pct '{it['deel_pct']}' (alleen 0 t/m 100 of null); niet aangepast")
+            if "deel_pct" in sets:
+                wijziging.update(oud_deel_pct=r.get("deel_pct"), nieuw_deel_pct=sets["deel_pct"])
+        if "prijs" in it:
+            try:
+                pr = float(it["prijs"])
+            except (TypeError, ValueError):
+                pr = -1.0
+            if pr >= 0:
+                sets["prijs"] = round(pr, 2)
+                wijziging.update(oude_prijs=r.get("prijs"), nieuwe_prijs=sets["prijs"])
+            else:
+                meldingen.append(f"prijs '{it['prijs']}' (alleen een getal vanaf 0); niet aangepast")
         if it.get("gewicht_g"):
             sets["gewicht_g"] = round(float(it["gewicht_g"]), 1)
             # Antigravity zette gewicht/aantal recht: een twijfel over gewicht of aantal is daarmee opgelost (0.5.22)
             if r["status"] == "gok" and (r.get("reden") or "").startswith(("gewicht geschat", "kcal/gewicht ongewoon", "prijs wijkt af")):
                 sets.update(status="ok", reden="")
         if not sets:
-            uit.append({"regel_id": rid, "fout": "niets om aan te passen"})
+            uit.append({"regel_id": rid, "fout": "niets om aan te passen", **({"meldingen": meldingen} if meldingen else {})})
             continue
         with get_conn() as conn:
             conn.execute(f"UPDATE regels SET {', '.join(f'{k} = ?' for k in sets)} WHERE id = ?", (*sets.values(), rid))
             nieuw = dict(conn.execute("SELECT naam, aantal, gewicht_g, kcal, status, reden, product_id FROM regels WHERE id = ?",
                                       (rid,)).fetchone())
-        uit.append({"regel_id": rid, "nu": nieuw, **({"meldingen": meldingen} if meldingen else {})})
+        uit.append({"regel_id": rid, "nu": nieuw, **wijziging, **({"meldingen": meldingen} if meldingen else {})})
     return uit
 
 
@@ -565,6 +595,56 @@ def regels_categorie_gelijk(opdracht: Any) -> Dict[str, Any]:
     uit["aantal"] = len(uit["regels"])
     if not uit["meldingen"]:
         uit.pop("meldingen")
+    return uit
+
+
+def regels_verwijderen(items: Any) -> List[Dict[str, Any]]:
+    """0.5.42: losse bonregels verwijderen, met dezelfde functie als de knop in de app.
+    [{"regel_id": .., "bon_id": .., "naam_bevat": "..", "proefrun": true}]: zonder "proefrun": false alleen een proef.
+    Geweigerd bij een verkeerde bon_id of naam_bevat, en bij maaltijdregels en regels van Niek zelf.
+    Het resultaat bevat de volledige regel, zodat alles terug te vinden is."""
+    if not isinstance(items, list):
+        return [{"fout": "geef een lijst: [{\"regel_id\": .., \"bon_id\": .., \"naam_bevat\": \"..\", \"proefrun\": true}]"}]
+    uit: List[Dict[str, Any]] = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        try:
+            rid = int(it.get("regel_id"))
+            bon_id = int(it.get("bon_id"))
+        except (TypeError, ValueError):
+            uit.append({"regel_id": it.get("regel_id"), "fout": "regel_id en bon_id zijn verplicht (getallen); niets verwijderd"})
+            continue
+        proefrun = it.get("proefrun", True) is not False
+        with get_conn() as conn:
+            r = conn.execute("SELECT * FROM regels WHERE id = ?", (rid,)).fetchone()
+        if not r:
+            uit.append({"regel_id": rid, "fout": "regel bestaat niet; niets verwijderd"})
+            continue
+        r = dict(r)
+        regel = {k: r.get(k) for k in ("regel_id", "bon_id", "naam", "bonnaam", "aantal", "gewicht_g", "prijs", "kcal",
+                                       "categorie", "status", "product_id")}
+        regel["regel_id"] = rid
+        basis = {"regel_id": rid, "proefrun": proefrun, "regel": regel}
+        controle = str(it.get("naam_bevat") or "").strip().lower()
+        namen = f"{r.get('bonnaam') or ''} {r['naam']}".lower()
+        if r["bon_id"] != bon_id:
+            uit.append({**basis, "fout": f"regel {rid} hoort bij bon {r['bon_id']}, niet bij {bon_id}; niets verwijderd"})
+        elif not controle or controle not in namen:
+            uit.append({**basis, "fout": f"naam_bevat '{controle}' past niet bij '{r['naam']}'; niets verwijderd"})
+        elif r.get("hand_toegevoegd"):
+            uit.append({**basis, "fout": "maaltijdregel; gebruik maaltijd_aanpassen. Niets verwijderd"})
+        elif r.get("eigen_waarden") or r["status"] == "hand":
+            uit.append({**basis, "fout": "regel van Niek zelf (door_niek); niets verwijderd"})
+        elif proefrun:
+            uit.append({**basis, "verwijderd": False})
+        else:
+            verwijder_regel(rid)
+            log.info("brievenbus: regel %s (%s) van bon %s verwijderd", rid, r["naam"], bon_id)
+            uit.append({**basis, "verwijderd": True})
+    if any(x.get("verwijderd") for x in uit):
+        from .ha_push import trigger_push
+        trigger_push()
     return uit
 
 
@@ -858,6 +938,8 @@ def _verwerk_antwoord(data: Dict[str, Any]) -> Dict[str, Any]:
         speciaal["maaltijd_aanpassen"] = maaltijd_aanpassen(data["maaltijd_aanpassen"])
     if "regels_categorie_gelijk" in data:
         speciaal["regels_categorie_gelijk"] = regels_categorie_gelijk(data["regels_categorie_gelijk"])  # 0.5.41
+    if "regels_verwijderen" in data:
+        speciaal["regels_verwijderen"] = regels_verwijderen(data["regels_verwijderen"])  # 0.5.42
     if "basis_producten" in data:
         speciaal["basis_producten"] = basis_producten(data["basis_producten"])
     if "analyse_vragen" in data:
