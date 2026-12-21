@@ -10,10 +10,13 @@
   - Opslaan, Zoek in OFF, Niet voor mij, Ingevroren en Verwijderen staan vast onderin het paneel.
   - Smal scherm: het paneel opent als bottom-sheet met dezelfde vaste balk onderin, met × of Esc om te sluiten.
 - **Week-samenvatting inklapbaar.** Met "Inklappen" bovenin de kaart blijven alleen de week en het totaal kcal staan, zodat de kolommen meer ruimte krijgen. De keuze wordt op dit apparaat onthouden.
-- **Deel snel schakelen.** Klik op de Deel-waarde in een bonregel ("50 %", "portie 100 %") voor de keuzes 0, 50 en 100 %. Je keuze wordt meteen opgeslagen en de dag- en weektotalen worden bijgewerkt; het detailpaneel blijft waar het was.
+- **Deel snel schakelen.** Klik op de Deel-waarde in een bonregel ("50 %", "portie 100 %") voor een kleine keuzelijst:
+  - een slider van 0 tot 100 % in stappen van 5 %, met het percentage live ernaast; loslaten slaat op;
+  - daaronder de knoppen 0, 50 en 100 % voor snel tikken.
+  - Je keuze wordt meteen opgeslagen en de dag- en weektotalen worden bijgewerkt. Het detailpaneel blijft waar het was.
 - Tests:
   - nieuw: categorie-normalisatie, de migratie, PATCH met een onbekende categorie, Deel-wijziging zonder bijwerkingen;
-  - nieuw: een Playwright-check op breed (1280×800) en smal (390×844) scherm: dropdown, vaste Opslaan, Deel-popover en inklappen;
+  - nieuw: een Playwright-check op breed (1280×800) en smal (390×844) scherm: dropdown, vaste Opslaan, Deel-knoppen en -slider, en inklappen;
   - CI installeert daarvoor Chromium.
 
 ## 0.5.34

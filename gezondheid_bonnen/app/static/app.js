@@ -272,7 +272,7 @@
             <td class="n hide-s">${r.gewicht_g ? nf(r.gewicht_g) + " g" : "–"}</td>
             <td class="n">${nf(totMacro(r, "kcal"))}</td>
             <td class="n hide-s">${nf(totMacro(r, "eiwit"))} / ${nf(totMacro(r, "kh"))} / ${nf(totMacro(r, "vet"))}</td>
-            <td class="n"><button class="deelknop" data-dl="${r.id}" aria-haspopup="menu" title="Deel snel aanpassen">${r.hand_toegevoegd ? "portie " : ""}${nf(r.effectief_deel_pct)} %</button></td>
+            <td class="n"><button class="deelknop" data-dl="${r.id}" data-dlp="${r.effectief_deel_pct ?? 50}" aria-haspopup="menu" title="Deel snel aanpassen">${r.hand_toegevoegd ? "portie " : ""}${nf(r.effectief_deel_pct)} %</button></td>
           </tr>`).join("")}</tbody></table>` : ""}
         ${isO && (b.niet_meegeteld || []).length ? `<details class="nmt"><summary>Niet meegeteld (${b.niet_meegeteld.length})</summary>
           ${b.niet_meegeteld.map((x, i) => `<div class="nmt-rij"><span>${esc(x.naam)}</span><span class="num">€ ${nf(x.bedrag, 2)}</span>
@@ -374,12 +374,28 @@
     pop.id = "deelPop";
     pop.className = "deelpop";
     pop.setAttribute("role", "menu");
-    pop.innerHTML = [0, 50, 100].map((v) => `<button role="menuitem" data-dlv="${v}" data-dlr="${knop.dataset.dl}">${v} %</button>`).join("");
+    const nu = Math.round(Number(knop.dataset.dlp || 0) / 5) * 5;
+    pop.innerHTML = `<div class="deelschuif"><input type="range" id="deelSchuif" min="0" max="100" step="5" value="${nu}"
+        data-dlr="${knop.dataset.dl}" aria-label="Deel in procenten"><output id="deelSchuifV" for="deelSchuif">${nu} %</output></div>
+      <div class="deelknoppen">${[0, 50, 100].map((v) => `<button role="menuitem" data-dlv="${v}" data-dlr="${knop.dataset.dl}">${v} %</button>`).join("")}</div>`;
     document.body.appendChild(pop);
     const r = knop.getBoundingClientRect();
     pop.style.top = `${window.scrollY + r.bottom + 4}px`;
     pop.style.left = `${Math.max(8, window.scrollX + r.right - pop.offsetWidth)}px`;
-    pop.querySelector("button").focus();
+    $("deelSchuif").focus();
+  }
+
+  // opslaan vanuit knop of slider; het rechterpaneel blijft bij de geselecteerde regel
+  async function zetDeel(regelId, pct) {
+    sluitDeelPop();
+    try {
+      await api(`api/regel/${regelId}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ deel_pct: pct }),
+      });
+      toast(`Deel ${pct} % opgeslagen`);
+      await laadAlles();
+    } catch (e) { toast(e.message); }
   }
 
   function updateEditorResultaat(r) {
@@ -494,19 +510,7 @@
     const t = ev.target;
     // 0.5.35: Deel snel schakelen; klikken op Deel opent niet ook de regel
     const dlv = t.closest("[data-dlv]");
-    if (dlv) {
-      ev.stopPropagation();
-      sluitDeelPop();
-      try {
-        await api(`api/regel/${Number(dlv.dataset.dlr)}`, {
-          method: "PATCH", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ deel_pct: Number(dlv.dataset.dlv) }),
-        });
-        toast(`Deel ${dlv.dataset.dlv} % opgeslagen`);
-        await laadAlles();
-      } catch (e) { toast(e.message); }
-      return;
-    }
+    if (dlv) { ev.stopPropagation(); await zetDeel(Number(dlv.dataset.dlr), Number(dlv.dataset.dlv)); return; }
     const dl = t.closest("[data-dl]");
     if (dl) {
       ev.stopPropagation();
@@ -766,6 +770,7 @@
 
   document.addEventListener("change", async (ev) => {
     const t = ev.target;
+    if (t.id === "deelSchuif") { await zetDeel(Number(t.dataset.dlr), Number(t.value)); return; }  // slider losgelaten
     if (t.dataset.s && t.files.length) {
       for (const fl of t.files) {
         const url = URL.createObjectURL(fl);
@@ -807,6 +812,7 @@
 
   document.addEventListener("input", (ev) => {
     const el = ev.target;
+    if (el.id === "deelSchuif") { $("deelSchuifV").textContent = `${el.value} %`; return; }
     if (mOnd && el.dataset && el.dataset.spn !== undefined) { mOnd[Number(el.dataset.spn)].naam = el.value; mOnd[Number(el.dataset.spn)].product_id = null; }
     if (mOnd && el.dataset && el.dataset.spg !== undefined) {
       const o = mOnd[Number(el.dataset.spg)];

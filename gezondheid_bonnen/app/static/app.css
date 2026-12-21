@@ -407,7 +407,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .zoek:focus-v
 }
 .deelknop:hover, .deelknop:focus-visible { background: var(--acc-vlak); color: var(--acc-ink); }
 .deelpop {
-  position: absolute; z-index: 40; display: flex; gap: 4px; padding: 6px; background: var(--card);
+  position: absolute; z-index: 40; display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--card);
   border-radius: 14px; box-shadow: 0 6px 24px rgba(0, 0, 0, .18);
 }
 .deelpop button {
@@ -415,3 +415,9 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .zoek:focus-v
   min-height: 40px; border-radius: 10px; cursor: pointer;
 }
 .deelpop button:hover, .deelpop button:focus-visible { background: var(--acc-vlak); color: var(--acc-ink); }
+.deelschuif { display: flex; align-items: center; gap: 10px; padding: 2px 4px; }
+.deelschuif input { flex: 1; min-width: 0; accent-color: var(--acc); }
+.deelschuif output { min-width: 3.6em; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.deelknoppen { display: flex; gap: 4px; }
+.deelknoppen button { flex: 1; }
+.deelpop { min-width: 220px; }

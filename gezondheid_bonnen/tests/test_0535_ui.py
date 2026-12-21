@@ -102,6 +102,20 @@ def test_bonnen_breed_scherm(server, browser):
     assert regel(int(andere))["deel_pct"] == 0
     assert page.get_attribute("tr.l.sel", "data-r") == str(alfredo)  # paneel bleef bij de Alfredo
 
+    # slider: begint op het huidige deel, toont live het percentage en slaat op bij loslaten (change)
+    derde = str(alfredo)  # de open regel zelf: portie 100 %
+    page.click(f'[data-dl="{derde}"]')
+    page.wait_for_selector("#deelSchuif")
+    assert page.input_value("#deelSchuif") == "100"
+    page.eval_on_selector("#deelSchuif", "e => { e.value = '35'; e.dispatchEvent(new Event('input', {bubbles: true})); }")
+    assert page.text_content("#deelSchuifV") == "35 %"
+    assert regel(int(derde))["deel_pct"] == 100  # nog niet opgeslagen tijdens het schuiven
+    page.eval_on_selector("#deelSchuif", "e => e.dispatchEvent(new Event('change', {bubbles: true}))")
+    page.wait_for_timeout(500)
+    assert regel(int(derde))["deel_pct"] == 35
+    assert page.get_attribute("tr.l.sel", "data-r") == str(alfredo)
+    assert page.query_selector("#deelPop") is None
+
     # week-samenvatting inklappen, ook na herladen
     page.click("#weekKlap")
     assert "dicht" in page.get_attribute(".week", "class")
