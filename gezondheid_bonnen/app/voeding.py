@@ -222,8 +222,19 @@ def _off_macro(p: Dict[str, Any]) -> Optional[Dict[str, float]]:
     }
 
 
-def zoek_off(naam: str, ean: str = "") -> Optional[Tuple[Dict[str, float], str, str]]:
-    """Zoek op Open Food Facts (max 1 per 7 s). Alleen treffers met kcal/100 g."""
+def off_meta(p: Dict[str, Any]) -> Dict[str, str]:
+    """0.5.33: Nutri-Score (a-e) en ingrediënten (NL als die er is, ingekort) als metadata."""
+    ns = str(p.get("nutriscore_grade") or "").strip().lower()
+    ingr = " ".join(str(p.get("ingredients_text_nl") or p.get("ingredients_text") or "").split())
+    return {"nutriscore": ns if ns in ("a", "b", "c", "d", "e") else "", "ingredienten": ingr[:500]}
+
+
+OFF_META_VELDEN = "nutriscore_grade,ingredients_text_nl,ingredients_text"
+
+
+def zoek_off(naam: str, ean: str = "") -> Optional[Tuple[Dict[str, float], str, str, Dict[str, str]]]:
+    """Zoek op Open Food Facts (max 1 per 7 s). Alleen treffers met kcal/100 g.
+    Geeft (macro, status, ean, meta); meta = Nutri-Score en ingrediënten (0.5.33)."""
     headers = {"User-Agent": "BonnenEnVoeding/0.2 (home-assistant-local; no-personal-data)"}
     _off_wacht()
     if ean and ean.strip().isdigit():
@@ -235,7 +246,7 @@ def zoek_off(naam: str, ean: str = "") -> Optional[Tuple[Dict[str, float], str, 
             if data.get("status") == 1 and isinstance(data.get("product"), dict):
                 m = _off_macro(data["product"])
                 if m is not None:
-                    return m, "ok", ean.strip()
+                    return m, "ok", ean.strip(), off_meta(data["product"])
         except Exception:
             pass
         _off_wacht()
@@ -250,7 +261,7 @@ def zoek_off(naam: str, ean: str = "") -> Optional[Tuple[Dict[str, float], str, 
             "tagtype_0": "countries",
             "tag_contains_0": "contains",
             "tag_0": "netherlands",
-            "fields": "product_name,brands,code,nutriments",
+            "fields": "product_name,brands,code,nutriments," + OFF_META_VELDEN,
         }
     )
     try:
@@ -262,7 +273,7 @@ def zoek_off(naam: str, ean: str = "") -> Optional[Tuple[Dict[str, float], str, 
         for p in data.get("products") or []:
             m = _off_macro(p)
             if m is not None:
-                return m, "gok", str(p.get("code") or "")
+                return m, "gok", str(p.get("code") or ""), off_meta(p)
     except Exception:
         pass
     return None
@@ -297,7 +308,7 @@ def zoek_off_product(naam: str, bonnaam: str = "", winkel: str = "") -> Optional
     q = urllib.parse.urlencode({
         "search_terms": zoekterm, "search_simple": 1, "action": "process", "json": 1, "page_size": 10,
         "tagtype_0": "countries", "tag_contains_0": "contains", "tag_0": "netherlands",
-        "fields": "product_name,product_name_nl,brands,quantity,product_quantity,stores,code,nutriments",
+        "fields": "product_name,product_name_nl,brands,quantity,product_quantity,stores,code,nutriments," + OFF_META_VELDEN,
     })
     _off_wacht()
     try:
@@ -421,6 +432,7 @@ def kies_off_product(producten: List[Dict[str, Any]], zoekterm: str, bonnaam: st
         "macro": _off_macro(p), "status": status, "score": round(beste),
         "naam": officieel, "merk": merk, "inhoud": hoeveel, "gewicht_g": _off_gewicht(p), "ean": code,
         "url": f"https://nl.openfoodfacts.org/product/{code}" if code else "", "afwijking": afwijking,
+        "meta": off_meta(p),
     }
 
 
@@ -487,7 +499,7 @@ def zoek_voeding(
             return {"macro": macro, "voedingsbron": "NEVO", "status": status, "reden": reden}
         off_hit = zoek_off(zoekterm, ean=ean)
         if off_hit:
-            macro, status, gevonden_ean = off_hit
+            macro, status, gevonden_ean, _meta = off_hit
             return {
                 "macro": macro,
                 "voedingsbron": "OFF",

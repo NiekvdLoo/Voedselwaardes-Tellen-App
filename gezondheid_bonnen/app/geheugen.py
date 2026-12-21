@@ -158,6 +158,9 @@ CREATE TABLE producten (
     keer_gegeten INTEGER NOT NULL DEFAULT 0,
     laatst_gezien TEXT NOT NULL DEFAULT '',
     ean TEXT NOT NULL DEFAULT '',
+    houdbaar_dagen INTEGER,
+    nutriscore TEXT NOT NULL DEFAULT '',
+    ingredienten TEXT NOT NULL DEFAULT '',
     artikelcode TEXT NOT NULL DEFAULT '',
     geen_dubbel TEXT NOT NULL DEFAULT '[]',
     bijgewerkt TEXT NOT NULL DEFAULT '',
@@ -172,6 +175,7 @@ CREATE TABLE IF NOT EXISTS bonnamen (
     winkel TEXT NOT NULL DEFAULT '',
     naam_norm TEXT NOT NULL,
     naam_bon TEXT NOT NULL DEFAULT '',
+    naam_sleutel TEXT NOT NULL DEFAULT '',
     UNIQUE(winkel, naam_norm)
 );
 CREATE TABLE IF NOT EXISTS nonfood_bonnamen (
@@ -220,6 +224,51 @@ def _kolommen(conn, tabel: str) -> List[str]:
     return [r["name"] for r in conn.execute(f"PRAGMA table_info({tabel})").fetchall()]
 
 
+def _migreer_0533(conn) -> None:
+    """0.5.33: houdbaarheid, Nutri-Score en ingrediënten bij producten; genormaliseerde sleutel bij bonnamen."""
+    p_cols = _kolommen(conn, "producten")
+    for kol, ddl in (("houdbaar_dagen", "INTEGER"), ("nutriscore", "TEXT NOT NULL DEFAULT ''"),
+                     ("ingredienten", "TEXT NOT NULL DEFAULT ''")):
+        if kol not in p_cols:
+            conn.execute(f"ALTER TABLE producten ADD COLUMN {kol} {ddl}")
+    if "naam_sleutel" not in _kolommen(conn, "bonnamen"):
+        conn.execute("ALTER TABLE bonnamen ADD COLUMN naam_sleutel TEXT NOT NULL DEFAULT ''")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_bonnamen_sleutel ON bonnamen(winkel, naam_sleutel)")
+    for r in conn.execute("SELECT id, naam_bon, naam_norm FROM bonnamen WHERE naam_sleutel = ''").fetchall():
+        sl = bon_sleutel(r["naam_bon"] or r["naam_norm"])
+        if sl:
+            conn.execute("UPDATE bonnamen SET naam_sleutel = ? WHERE id = ?", (sl, r["id"]))
+
+
+# ---- 0.5.33: bonnamen normaliseren en voorzichtig fuzzy koppelen -------------------------------------------
+FUZZY_ZEKER = 92.0    # rapidfuzz token_sort_ratio: vanaf hier telt een bijna gelijke bonnaam als hetzelfde product
+FUZZY_MARGE = 5.0     # ... mits minstens zoveel punten beter dan het op één na beste product
+FUZZY_TWIJFEL = 85.0  # 85 tot 92: wel koppelen, maar als twijfel ("lijkt op ..., klopt dat?")
+
+_PRIJS_RE = re.compile(r"(?<![\d.,])(?:€\s*)?\d{1,4}[.,]\d{2}(?![\d.,]*\s*(?:kg|g|gr|gram|ml|cl|l|ltr|liter|%)\b)(?:\s*€|\s*eur\b)?")
+_AANTAL_RE = re.compile(r"(?:^|\s)\d{1,2}\s*[x×*](?=\s|$)|(?:^|\s)[x×*]\s*\d{1,2}(?=\s|$)")
+_EENHEID_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(kg|gr|gram|g|ml|cl|ltr|liter|l|st|stk|stuks|%)(?=\s|$|\+)")
+_LEESTEKEN_RE = re.compile(r"[^\w%+.\s]")
+
+
+def bon_sleutel(naam: str) -> str:
+    """Bonregel genormaliseerd voor koppelen: kleine letters, zonder prijzen, aantallen ("2x") en leestekens.
+    Inhoud blijft staan en wordt gelijk geschreven: "1,5 L" -> "1.5l", "500 GR" -> "500g"."""
+    s = " " + (naam or "").lower() + " "
+    s = _PRIJS_RE.sub(" ", s)
+    s = _AANTAL_RE.sub(" ", s)
+    s = _LEESTEKEN_RE.sub(" ", s.replace(",", "."))
+    eenheid = {"gr": "g", "gram": "g", "ltr": "l", "liter": "l", "stk": "st", "stuks": "st"}
+    s = _EENHEID_RE.sub(lambda m: m.group(1) + eenheid.get(m.group(2), m.group(2)), s)
+    s = re.sub(r"(?<!\d)\.|\.(?!\d)", " ", s)  # punten die geen decimaal zijn
+    return " ".join(s.split())
+
+
+def getallen(sleutel: str) -> List[str]:
+    """Alle stukjes met een cijfer (inhoud, vet %, 48+): verschillen die nooit fuzzy gelijk mogen worden."""
+    return sorted(t for t in sleutel.split() if any(c.isdigit() for c in t))
+
+
 def migreer_eigen_waarden() -> None:
     """0.5.11: aparte markering "voedingswaarden door Niek zelf ingevuld" op regels en producten.
     Bij het toevoegen blijft alles wat nu blauw/hand is gemarkeerd als eigen (niets verandert vanzelf);
@@ -239,6 +288,7 @@ def init_geheugen() -> Dict[str, Any]:
     if versie >= SCHEMA_VERSIE:
         with get_conn() as conn:
             conn.executescript(OVERIGE_SQL)
+            _migreer_0533(conn)
         return {"gemigreerd": False}
 
     # veiligheidskopie
@@ -282,6 +332,7 @@ def init_geheugen() -> Dict[str, Any]:
             "ON CONFLICT(sleutel) DO UPDATE SET waarde = excluded.waarde",
             (str(SCHEMA_VERSIE),),
         )
+        _migreer_0533(conn)
         conn.execute("COMMIT")
         conn.execute("DROP TABLE IF EXISTS producten_oud_v1")
         log.info("Productgeheugen gemigreerd: %s", stats)
@@ -446,6 +497,18 @@ def zoek_bonnaam(winkel: str, *namen: str) -> Optional[Dict[str, Any]]:
             ).fetchone()
             if r:
                 return _rij(r)
+        # 0.5.33: dezelfde regel na normalisatie (zonder prijs, aantal, leestekens; inhoud gelijk geschreven)
+        for n in namen:
+            sl = bon_sleutel(n)
+            if not sl:
+                continue
+            r = conn.execute(
+                """SELECT p.* FROM bonnamen b JOIN producten p ON p.id = b.product_id
+                   WHERE b.naam_sleutel = ? AND lower(b.winkel) = lower(?)""",
+                (sl, winkel or ""),
+            ).fetchone()
+            if r:
+                return _rij(r)
     return None
 
 
@@ -476,25 +539,49 @@ def leer_nonfood(winkel: str, naam: str) -> None:
         conn.execute("INSERT OR IGNORE INTO nonfood_bonnamen (winkel, naam_norm) VALUES (?, ?)", (winkel or "", nn))
 
 
-def zoek_bonnaam_fuzzy(winkel: str, naam: str, ean: str = "", drempel: float = 0.90) -> Optional[Tuple[Dict[str, Any], float]]:
-    """Bijna gelijke bonnaam in dezelfde winkel, of dezelfde EAN."""
+def zoek_bonnaam_fuzzy(winkel: str, naam: str, ean: str = "") -> Optional[Tuple[Dict[str, Any], float, bool]]:
+    """Bijna gelijke bonnaam in dezelfde winkel, of dezelfde EAN. Geeft (product, score 0..1, zeker).
+
+    0.5.33: rapidfuzz token_sort_ratio op de genormaliseerde bonregel (bon_sleutel), alleen binnen dezelfde winkel.
+    - zeker: score >= FUZZY_ZEKER en minstens FUZZY_MARGE punten beter dan het beste andere product (of dezelfde EAN);
+    - twijfel: score >= FUZZY_TWIJFEL;
+    - nooit als de getallen verschillen (inhoud, vet %, 48+): "melk 1l" is geen "melk 1.5l".
+    """
+    from rapidfuzz import fuzz
+
     with get_conn() as conn:
         if ean and ean.strip().isdigit():
             r = conn.execute("SELECT * FROM producten WHERE niveau='variant' AND ean = ?", (ean.strip(),)).fetchone()
             if r:
-                return _rij(r), 1.0
+                return _rij(r), 1.0, True
+        if not winkel:
+            return None
         rows = conn.execute(
-            "SELECT b.naam_norm, p.* FROM bonnamen b JOIN producten p ON p.id = b.product_id WHERE lower(b.winkel) = lower(?)",
-            (winkel or "",),
+            "SELECT b.naam_sleutel, b.naam_norm, p.* FROM bonnamen b JOIN producten p ON p.id = b.product_id "
+            "WHERE lower(b.winkel) = lower(?)",
+            (winkel,),
         ).fetchall()
-    beste, beste_s = None, 0.0
+    vraag = bon_sleutel(naam)
+    if not vraag:
+        return None
+    vraag_getallen = getallen(vraag)
+    per_product: Dict[int, Tuple[float, Any]] = {}
     for r in rows:
-        s = gelijkenis(naam, r["naam_norm"])
-        if s > beste_s:
-            beste, beste_s = r, s
-    if beste is not None and beste_s >= drempel:
-        return _rij(beste), beste_s
-    return None
+        kandidaat = r["naam_sleutel"] or bon_sleutel(r["naam_norm"])
+        if not kandidaat or getallen(kandidaat) != vraag_getallen:
+            continue
+        score = float(fuzz.token_sort_ratio(vraag, kandidaat))
+        if score > per_product.get(r["id"], (-1.0, None))[0]:
+            per_product[r["id"]] = (score, r)
+    if not per_product:
+        return None
+    volgorde = sorted(per_product.values(), key=lambda x: -x[0])
+    beste_s, beste = volgorde[0]
+    tweede_s = volgorde[1][0] if len(volgorde) > 1 else 0.0
+    if beste_s < FUZZY_TWIJFEL:
+        return None
+    zeker = beste_s >= FUZZY_ZEKER and beste_s - tweede_s >= FUZZY_MARGE
+    return _rij(beste), beste_s / 100.0, zeker
 
 
 def alle_basis() -> List[Dict[str, Any]]:
@@ -675,8 +762,8 @@ def koppel_bonnaam(product_id: int, winkel: str, naam_bon: str) -> bool:
         ).fetchone()
         if bestaat:
             return bestaat["product_id"] == product_id
-        conn.execute("INSERT INTO bonnamen (product_id, winkel, naam_norm, naam_bon) VALUES (?, ?, ?, ?)",
-                     (product_id, winkel or "", nn, naam_bon.strip()))
+        conn.execute("INSERT INTO bonnamen (product_id, winkel, naam_norm, naam_bon, naam_sleutel) VALUES (?, ?, ?, ?, ?)",
+                     (product_id, winkel or "", nn, naam_bon.strip(), bon_sleutel(naam_bon)))
     return True
 
 
@@ -687,8 +774,36 @@ def verplaats_bonnaam(product_id: int, winkel: str, naam_bon: str) -> None:
         return
     with get_conn() as conn:
         conn.execute("DELETE FROM bonnamen WHERE lower(winkel)=lower(?) AND naam_norm=?", (winkel or "", nn))
-        conn.execute("INSERT INTO bonnamen (product_id, winkel, naam_norm, naam_bon) VALUES (?, ?, ?, ?)",
-                     (product_id, winkel or "", nn, naam_bon.strip()))
+        conn.execute("INSERT INTO bonnamen (product_id, winkel, naam_norm, naam_bon, naam_sleutel) VALUES (?, ?, ?, ?, ?)",
+                     (product_id, winkel or "", nn, naam_bon.strip(), bon_sleutel(naam_bon)))
+
+
+def zet_off_info(product_id: Optional[int], ean: str = "", meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """0.5.33: na een Open Food Facts-match of -controle de barcode en metadata bij de variant bewaren.
+    De EAN alleen als het veld nog leeg is en geen ander product hem al heeft. Nutri-Score en ingrediënten
+    zijn alleen metadata (voor latere variatie-inzichten); ze tellen nergens mee."""
+    p = product(product_id) if product_id else None
+    if not p or p["niveau"] != "variant":
+        return {}
+    sets: Dict[str, Any] = {}
+    ean = (ean or "").strip()
+    if ean.isdigit() and not (p.get("ean") or "").strip():
+        with get_conn() as conn:
+            al = conn.execute("SELECT 1 FROM producten WHERE ean = ? AND id != ?", (ean, p["id"])).fetchone()
+        if not al:
+            sets["ean"] = ean
+    meta = meta or {}
+    ns = str(meta.get("nutriscore") or "").strip().lower()
+    if ns in ("a", "b", "c", "d", "e") and ns != (p.get("nutriscore") or ""):
+        sets["nutriscore"] = ns
+    ingr = " ".join(str(meta.get("ingredienten") or "").split())[:500]
+    if ingr and ingr != (p.get("ingredienten") or ""):
+        sets["ingredienten"] = ingr
+    if sets:
+        with get_conn() as conn:
+            conn.execute(f"UPDATE producten SET {', '.join(f'{k} = ?' for k in sets)}, bijgewerkt = ? WHERE id = ?",
+                         (*sets.values(), _nu(), p["id"]))
+    return sets
 
 
 def zet_bron_url(product_id: int, url: str) -> None:
@@ -801,7 +916,7 @@ def werk_bij(pid: int, velden: Dict[str, Any], bron: str, bron_url: str = "", fo
     veld_map = {"naam": "naam", "merk": "merk", "winkel": "winkel", "categorie": "categorie",
                 "subcategorie": "subcategorie", "soort": "soort", "gewicht_g": "gewicht_g", "portie_g": "portie_g",
                 "portie_tekst": "portie_tekst", "deel_pct": "deel_pct", "ean": "ean", "artikelcode": "artikelcode",
-                "basis_id": "basis_id"}
+                "basis_id": "basis_id", "houdbaar_dagen": "houdbaar_dagen"}
     for k, kol in veld_map.items():
         if k not in velden:
             continue

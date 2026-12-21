@@ -6,12 +6,16 @@ BEIDE gelden, anders blijft de lijst leeg:
   duren lopen sterk uiteen (spreiding > ONZEKER_SPREIDING). Een stabiel ritme (3+ metingen, spreiding <=
   STABIEL_SPREIDING) wordt nooit gevraagd, ook niet via de kcal-trend;
 - impact: jouw deel van de aankoop is minstens MIN_KCAL kcal.
-Twee aanleidingen:
+Drie aanleidingen:
 1. einddatum: de verwachte einddatum ligt tussen VENSTER_VOOR dagen geleden en VENSTER_NA dag vooruit;
 2. kcal-trend: met minstens TREND_HISTORIE_DAGEN dagen historie en een 7-daags gemiddelde dat meer dan
    TREND_STIJGING hoger ligt dan de 7 dagen ervoor, mag ook een onzekere grote kcal-drager uit de actieve voorraad
-   gevraagd worden die nog niet bij zijn einddatum is.
-Eerst de einddatum-vragen (dichtst bij de einddatum, dan meeste kcal), dan de trend-vragen (meeste kcal).
+   gevraagd worden die nog niet bij zijn einddatum is;
+3. actief (0.5.33): een oudere aankoop die nog loopt (minstens ACTIEF_MIN_DAGEN oud en minstens ACTIEF_MIN_AANDEEL
+   van de verwachte duur voorbij), gerangschikt op onzekerheid x de resterende kcal van jouw deel.
+Eerst de einddatum-vragen (dichtst bij de einddatum, dan meeste kcal), dan de trend-vragen (meeste kcal), dan de
+actieve regels (hoogste score).
+Jouw deel 0 % (eet je niet) wordt nooit gevraagd, en een ingevroren aankoop ook niet zolang hij in de vriezer ligt.
 Geen maaltijden, geen regels die uit staan, geen regels waarvan je de duur zelf hebt vastgezet, en niet als de regel
 al beantwoord is (op), overgeslagen is, of nog gesnoozed is (nog niet).
 
@@ -25,7 +29,7 @@ from datetime import date, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from .db import get_instelling, set_instelling
-from .duur import _inname_voor_dag, _laad_regels_met_bon, _parse_datum, effectief_deel
+from .duur import _inname_voor_dag, _laad_regels_met_bon, _parse_datum, effectief_deel, in_vriezer
 
 MAX_VRAGEN = 2
 VENSTER_VOOR = 3   # einddatum hoogstens zoveel dagen geleden
@@ -40,6 +44,10 @@ STABIEL_SPREIDING = 0.25   # standaardafwijking / gemiddelde van de gemeten dure
 ONZEKER_SPREIDING = 0.40
 TREND_HISTORIE_DAGEN = 14
 TREND_STIJGING = 0.15      # 7-daags gemiddelde meer dan 15 % hoger dan de 7 dagen ervoor
+
+# 0.5.33: oudere, nog actieve voorraad
+ACTIEF_MIN_DAGEN = 7       # aankoop minstens zo oud
+ACTIEF_MIN_AANDEEL = 0.5   # en minstens de helft van de verwachte duur voorbij
 
 OP = "op"
 NOG_NIET = "nog_niet"
@@ -95,6 +103,14 @@ def zekerheid(r: Dict[str, Any]) -> str:
     return "redelijk"
 
 
+def onzekerheid(r: Dict[str, Any]) -> float:
+    """0..1: hoe onzeker het ritme van de productgroep is (weinig metingen of grote spreiding)."""
+    n = int(r.get("_metingen") or 0)
+    sp = r.get("_spreiding")
+    weinig = max(0.0, (STABIEL_METINGEN - n) / STABIEL_METINGEN)
+    return min(1.0, max(weinig, float(sp) if sp is not None else 0.0))
+
+
 def kcal_mijn_deel(r: Dict[str, Any], standaard_deel: float) -> float:
     return float(r.get("kcal") or 0) * float(r.get("gewicht_g") or 0) / 100.0 * effectief_deel(r, standaard_deel) / 100.0
 
@@ -130,9 +146,14 @@ def kandidaten(
     trend = kcal_trend(vandaag, rijen, duren, standaard_deel)
     einddatum: List[Tuple[Tuple[int, float, int], Dict[str, Any]]] = []
     via_trend: List[Tuple[Tuple[float, int], Dict[str, Any]]] = []
+    actief: List[Tuple[Tuple[float, int], Dict[str, Any]]] = []
     for r in rijen:
         if r.get("uit") or r.get("hand_toegevoegd") or r.get("dagen_vast"):
             continue
+        if effectief_deel(r, standaard_deel) <= 0:
+            continue  # 0 %: eet je niet, dus nooit vragen
+        if in_vriezer(r, vandaag):
+            continue  # ligt in de vriezer: de klok staat stil
         if geblokkeerd(r["id"], vandaag, alle):
             continue
         if zekerheid(r) != "onzeker":
@@ -172,9 +193,18 @@ def kandidaten(
             vraag["reden"] = (f"je kcal per dag loopt op (van ~{round(ervoor)} naar ~{round(recent)}); dit telt zwaar "
                               f"mee en het ritme is nog onzeker; gekocht op {_datum_kort(r)}")
             via_trend.append(((-kcal, r["id"]), vraag))
+        elif (vandaag < eind and (vandaag - start).days >= ACTIEF_MIN_DAGEN
+              and (vandaag - start).days >= dagen * ACTIEF_MIN_AANDEEL):
+            rest = kcal * (eind - vandaag).days / dagen
+            score = onzekerheid(r) * rest
+            vraag["aanleiding"] = "actief"
+            vraag["reden"] = (f"al {(vandaag - start).days} dagen in je voorraad (verwacht ~{dagen}); nog ~{round(rest)} kcal "
+                              f"voor jou en het ritme is nog onzeker; gekocht op {_datum_kort(r)}")
+            actief.append(((-score, r["id"]), vraag))
     einddatum.sort(key=lambda k: k[0])
     via_trend.sort(key=lambda k: k[0])
-    return [v for _, v in einddatum] + [v for _, v in via_trend]
+    actief.sort(key=lambda k: k[0])
+    return [v for _, v in einddatum] + [v for _, v in via_trend] + [v for _, v in actief]
 
 
 def kies(vandaag: date, rijen: List[Dict[str, Any]], duren: Dict[int, int], aantal: int = MAX_VRAGEN,

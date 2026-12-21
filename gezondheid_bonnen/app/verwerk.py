@@ -23,7 +23,7 @@ from rapidfuzz import fuzz
 from .db import get_conn, norm_naam, ruim_uploads_op
 from .duur import STUK_GEWICHT
 from . import geheugen
-from .voeding import _off_macro, zoek_voeding
+from .voeding import _off_macro, off_meta, zoek_voeding
 
 log = logging.getLogger("verwerk")
 
@@ -923,9 +923,15 @@ def _bouw_regels(
         else:
             fz = geheugen.zoek_bonnaam_fuzzy(winkel, bonnaam, ean=str(g.get("ean") or ""))
             if fz:
-                p, score = fz
-                r = _regel_uit_geheugen(p, g, winkel, prijs, "geheugen_fuzzy",
-                                        f"lijkt op {p['naam']} ({round(score * 100)}%), klopt dat?")
+                p, score, zeker = fz
+                if zeker:
+                    # 0.5.33: duidelijk dezelfde bonregel (of dezelfde EAN): gewoon uit het geheugen, en onthouden
+                    r = _regel_uit_geheugen(p, g, winkel, prijs, "geheugen")
+                    if p.get("niveau") == "variant":
+                        geheugen.koppel_bonnaam(p["id"], winkel, bonnaam)
+                else:
+                    r = _regel_uit_geheugen(p, g, winkel, prijs, "geheugen_fuzzy",
+                                            f"lijkt op {p['naam']} ({round(score * 100)}%), klopt dat?")
 
         if r is None:
             aantal = int(_getal(g.get("aantal")) or 1)
@@ -958,6 +964,8 @@ def _bouw_regels(
                                                   voed["voedingsbron"], ean=str(voed.get("ean") or ""))
             if off and off.get("url"):
                 geheugen.zet_bron_url(variant["id"], off["url"])
+            if off:
+                geheugen.zet_off_info(variant["id"], str(off.get("ean") or ""), off.get("meta"))
             r = {
                 "product_id": variant["id"], "naam": naam_voluit, "aantal": aantal, "gewicht_g": gewicht_g,
                 "categorie": categorie, "macro": macro, "voedingsbron": voed["voedingsbron"], "status": status,
@@ -1423,7 +1431,7 @@ def haal_off_barcode(ean: str) -> Optional[Dict[str, Any]]:
         naam = (p.get("product_name_nl") or p.get("product_name") or f"Product {ean}").strip()
         qty = str(p.get("quantity") or p.get("product_quantity") or "")
         g, _ = bepaal_gewicht(qty, "", 1, "g", _getal(p.get("product_quantity")), None, "Snack")
-        return {"naam": naam, "macro": macro, "gewicht_g": g, "ean": ean}
+        return {"naam": naam, "macro": macro, "gewicht_g": g, "ean": ean, "meta": off_meta(p)}
     except Exception:
         return None
 
@@ -1608,6 +1616,7 @@ def _verwerk_maaltijd(bon_id: int) -> None:
             cat = _schat_categorie(hit["naam"])
             basis = geheugen.maak_basis(geheugen.basisnaam_van(hit["naam"]), cat, m, "ai_nuc")
             v = geheugen.maak_variant(basis["id"], hit["naam"], "", "", hit["gewicht_g"], m, "barcode", ean=ean)
+        geheugen.zet_off_info(v["id"], ean, hit.get("meta"))
         voeg_toe(v, v["naam"], float(v.get("portie_g") or hit["gewicht_g"]), "barcode", "ok", "", ean, "barcode")
 
     for ean in (extra.get("eans") or []):  # in de Home-Hub-app gescand

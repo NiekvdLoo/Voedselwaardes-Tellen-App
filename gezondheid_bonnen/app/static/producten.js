@@ -152,6 +152,7 @@
           <label>Mijn portie (g)<input id="pPor" inputmode="decimal" value="${x.portie_g ?? ""}" placeholder="leert de app vanzelf"></label>
           <label>Gaat mee (uit categorie)<input value="${esc(DUUR[x.categorie] || "")}" readonly></label>
           <label>Soort<select id="pSoort"><option value="product"${gerecht ? "" : " selected"}>product</option><option value="gerecht"${gerecht ? " selected" : ""}>gerecht</option></select></label>
+          ${gerecht ? "" : `<label>Houdbaar (dagen)<input id="pHoud" type="number" min="1" step="1" value="${x.houdbaar_dagen ?? ""}" placeholder="optioneel; ingevroren telt niet"></label>`}
           ${gerecht ? "" : `<label>Mijn deel standaard (%)<input id="pDeel" type="number" min="0" max="100" step="5" value="${x.deel_pct ?? ""}" placeholder="${f0(x.effectief_deel_pct)} (algemeen)"></label>`}
         </div>
         ${nvTabel(x)}
@@ -171,6 +172,8 @@
           ${veld(x, "merk", "Merk", `<input id="pMerk" value="${esc(x.merk || "")}" placeholder="merkloos">`)}
           <label>Winkel<select id="pWink"><option value="">alle winkels (A-merk / merkloos)</option>${winkels.map((w) => `<option${w === x.winkel ? " selected" : ""}>${esc(w)}</option>`).join("")}</select></label>
           <label>Barcode (EAN)<input id="pEan" inputmode="numeric" value="${esc(x.ean || "")}" placeholder="geen"></label>
+          ${x.nutriscore ? `<label>Nutri-Score (OFF)<input value="${esc(x.nutriscore.toUpperCase())}" readonly></label>` : ""}
+          ${x.ingredienten ? `<div class="sub full">Ingrediënten (OFF): ${esc(x.ingredienten)}</div>` : ""}
           <label>Verpakking / stuk (g)<input id="pGram" inputmode="decimal" value="${x.gewicht_g || ""}"></label>
           ${veld(x, "basis", "Valt onder basisproduct", `<select id="pBas">${basissen.map((y) => `<option value="${y.id}"${y.id === b.id ? " selected" : ""}>${esc(y.naam)} · ${esc(y.categorie)}</option>`).join("")}</select>`, "full")}
         </div>
@@ -205,6 +208,7 @@
       const por = num("pPor");
       if (por !== null && por !== x.portie_g) { v.portie_g = por; v.portie_tekst = `${Math.round(por)} g`; }
       if ($("pDeel")) { const d = num("pDeel"); if (d !== x.deel_pct) v.deel_pct = d; }
+      if ($("pHoud")) { const h = num("pHoud"); if (h !== (x.houdbaar_dagen ?? null)) v.houdbaar_dagen = h && h > 0 ? Math.round(h) : null; }
     } else {
       if ($("pMerk").value.trim() !== (x.merk || "")) v.merk = $("pMerk").value.trim();
       if ($("pWink").value !== (x.winkel || "")) v.winkel = $("pWink").value;
