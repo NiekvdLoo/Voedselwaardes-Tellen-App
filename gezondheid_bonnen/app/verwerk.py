@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from PIL import Image, ImageOps
 from rapidfuzz import fuzz
 
-from .db import get_conn, norm_naam, ruim_uploads_op
+from .db import categorie_norm, get_conn, norm_naam, ruim_uploads_op
 from .duur import STUK_GEWICHT
 from . import geheugen
 from .voeding import _off_macro, off_meta, zoek_voeding
@@ -1692,7 +1692,7 @@ def _verwerk_maaltijd(bon_id: int) -> None:
                 continue
             naam = str(g["naam_voluit"]).strip()
             gen = str(g.get("generiek") or naam).strip()
-            cat = str(g.get("categorie") or _schat_categorie(naam))
+            cat = categorie_norm(g.get("categorie")) or _schat_categorie(naam)  # 0.5.35: vaste spelling
             gew = float(_getal(g.get("gewicht_g")) or 300.0)
             gevonden = geheugen.vind_voor_maaltijd(naam, gen, tekst)
             if gevonden:

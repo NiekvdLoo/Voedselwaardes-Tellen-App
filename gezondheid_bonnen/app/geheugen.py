@@ -20,7 +20,7 @@ from datetime import date, datetime
 from difflib import SequenceMatcher
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from .db import DB_PAD, get_conn, norm_naam
+from .db import DB_PAD, categorie_norm, get_conn, norm_naam
 
 log = logging.getLogger("geheugen")
 
@@ -240,6 +240,17 @@ def _migreer_0533(conn) -> None:
             conn.execute("UPDATE bonnamen SET naam_sleutel = ? WHERE id = ?", (sl, r["id"]))
 
 
+def _migreer_0535(conn) -> None:
+    """0.5.35: categorieën met een eigen spelling ("Maaltijden", "snacks") terug naar de vaste lijst.
+    Een onbekende spelling blijft staan (de app toont hem dan gewoon en overschrijft hem niet)."""
+    for tabel in ("regels", "producten"):
+        for r in conn.execute(f"SELECT DISTINCT categorie FROM {tabel}").fetchall():
+            oud = r["categorie"] or ""
+            nieuw = categorie_norm(oud)
+            if oud and nieuw and nieuw != oud:
+                conn.execute(f"UPDATE {tabel} SET categorie = ? WHERE categorie = ?", (nieuw, oud))
+
+
 # ---- 0.5.33: bonnamen normaliseren en voorzichtig fuzzy koppelen -------------------------------------------
 FUZZY_ZEKER = 92.0    # rapidfuzz token_sort_ratio: vanaf hier telt een bijna gelijke bonnaam als hetzelfde product
 FUZZY_MARGE = 5.0     # ... mits minstens zoveel punten beter dan het op één na beste product
@@ -289,6 +300,7 @@ def init_geheugen() -> Dict[str, Any]:
         with get_conn() as conn:
             conn.executescript(OVERIGE_SQL)
             _migreer_0533(conn)
+            _migreer_0535(conn)
         return {"gemigreerd": False}
 
     # veiligheidskopie
@@ -333,6 +345,7 @@ def init_geheugen() -> Dict[str, Any]:
             (str(SCHEMA_VERSIE),),
         )
         _migreer_0533(conn)
+        _migreer_0535(conn)
         conn.execute("COMMIT")
         conn.execute("DROP TABLE IF EXISTS producten_oud_v1")
         log.info("Productgeheugen gemigreerd: %s", stats)
@@ -699,6 +712,7 @@ def maak_basis(naam: str, categorie: str, macro: Dict[str, float], bron: str, su
                soort: str = "product", ai_door: str = "nuc") -> Dict[str, Any]:
     from .voeding import zoek_nevo
 
+    categorie = categorie_norm(categorie, categorie or "Droog")  # 0.5.35: vaste spelling
     bestaand = zoek_basis(naam, categorie)
     if bestaand:
         return bestaand
@@ -889,6 +903,8 @@ def werk_bij(pid: int, velden: Dict[str, Any], bron: str, bron_url: str = "", fo
     sets: List[str] = []
     args: List[Any] = []
 
+    if velden.get("categorie"):
+        velden = {**velden, "categorie": categorie_norm(velden["categorie"], velden["categorie"])}  # 0.5.35
     macro_nieuw = {k: velden[k] for k in MACRO_KEYS if k in velden and velden[k] is not None}
     if macro_nieuw:
         # "door jou bevestigd" zonder zelf ingevulde waarden (knop "klopt"): de waarden komen nog van een

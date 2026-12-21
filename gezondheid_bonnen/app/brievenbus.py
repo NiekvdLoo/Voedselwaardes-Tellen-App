@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Dict, List
 
 from . import geheugen
-from .db import FOTOS_DIR, UPLOADS_DIR, get_conn, get_instelling, set_instelling
+from .db import FOTOS_DIR, UPLOADS_DIR, categorie_norm, get_conn, get_instelling, set_instelling
 
 log = logging.getLogger("brievenbus")
 
@@ -388,7 +388,7 @@ def regels_aanpassen(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             n = max(1, int(it.get("aantal") or r["aantal"] or 1))
             g = {"omschrijving": r.get("bonnaam") or r["naam"], "naam_voluit": str(np_["naam"]).strip(),
                  "merk": str(np_.get("merk") or ""), "generiek": str(np_.get("generiek") or np_["naam"])}
-            v = geheugen.leer_nieuw_uit_bon(g, winkel, str(np_.get("categorie") or r["categorie"]),
+            v = geheugen.leer_nieuw_uit_bon(g, winkel, categorie_norm(np_.get("categorie"), r["categorie"]),
                                             float(np_["gewicht_g"]) * n, n, macro, "antigravity", ean=str(np_.get("ean") or ""))
             geheugen.werk_bij(v["id"], {"naam": str(np_["naam"]).strip(), "gewicht_g": float(np_["gewicht_g"]), **macro},
                               "antigravity", bron_url=str(np_.get("bron_url") or ""))
@@ -627,7 +627,7 @@ def maaltijd_aanpassen(items: List[Any]) -> List[Dict[str, Any]]:
                 if any(v is None or v < 0 for v in macro.values()) or macro["kcal"] > 900:
                     fout = f"nieuw_product '{naam}': alle 8 voedingswaarden per 100 g zijn verplicht"
                     break
-                cat = str(np_.get("categorie") or "Maaltijd")
+                cat = categorie_norm(np_.get("categorie"), "Maaltijd")
                 pnaam = " ".join(str(np_.get("naam") or naam).split())
                 p = geheugen.maak_basis(pnaam, cat, macro, "antigravity",
                                         soort="gerecht" if cat in ("Maaltijd", "Snack") else "product", ai_door="antigravity")
@@ -657,7 +657,7 @@ def maaltijd_aanpassen(items: List[Any]) -> List[Dict[str, Any]]:
                            {', '.join(geheugen.MACRO_KEYS)}, voedingsbron, status, reden, deel_pct, dagen,
                            hand_toegevoegd, ean, foto_pad, product_id, herkomst)
                         VALUES (?, ?, 1, ?, 0, ?, {', '.join('?' for _ in geheugen.MACRO_KEYS)}, ?, ?, ?, ?, 1, 1, ?, ?, ?, 'antigravity')""",
-                    (bon_id, n["naam"], n["gram"], p.get("categorie") or "Maaltijd",
+                    (bon_id, n["naam"], n["gram"], categorie_norm(p.get("categorie"), "Maaltijd"),
                      *[float(p.get(k) or 0) for k in geheugen.MACRO_KEYS],
                      geheugen.BRON_LABEL.get(p.get("bron") or "", "antigravity"), status, reden, portie,
                      p.get("ean") or "", foto, p["id"]),

@@ -122,6 +122,44 @@ def init_db() -> None:
     ruim_uploads_op()
 
 
+# 0.5.35: de vaste categorieën (gelijk aan CATS in static/app.js). De lokale AI en Antigravity schrijven soms
+# een eigen spelling ("Maaltijden", "snacks", "Groente"); die wordt hiermee teruggebracht naar een vaste categorie.
+CATEGORIEEN = (
+    "Zuivel", "Brood", "Vlees", "Vis", "Eieren", "Groente/fruit", "Droog", "Beleg", "Suiker/meel/olie",
+    "Kruiden", "Kruidenmix", "Sauzen", "Snack", "Drinken", "Maaltijd",
+)
+_CATEGORIE_SYNONIEMEN = {
+    "maaltijden": "Maaltijd", "gerecht": "Maaltijd", "gerechten": "Maaltijd", "samengestelde gerechten": "Maaltijd",
+    "kant-en-klaar": "Maaltijd", "kant en klaar": "Maaltijd", "kant-en-klaarmaaltijd": "Maaltijd", "uit eten": "Maaltijd",
+    "uit eten / snack": "Maaltijd", "restaurant": "Maaltijd", "pasta": "Maaltijd", "soep": "Maaltijd", "soepen": "Maaltijd",
+    "snacks": "Snack", "tussendoortje": "Snack", "tussendoortjes": "Snack", "koek": "Snack", "koekjes": "Snack",
+    "snoep": "Snack", "chips": "Snack", "zoetwaren": "Snack",
+    "drank": "Drinken", "dranken": "Drinken", "frisdrank": "Drinken", "sap": "Drinken", "koffie": "Drinken", "thee": "Drinken",
+    "zuivelproducten": "Zuivel", "melk": "Zuivel", "kaas": "Zuivel", "yoghurt": "Zuivel",
+    "bakkerij": "Brood", "broodproducten": "Brood",
+    "gevogelte": "Vlees", "vleesproducten": "Vlees",
+    "vis/schaaldieren": "Vis", "vis en schaaldieren": "Vis", "schaaldieren": "Vis",
+    "ei": "Eieren",
+    "groente": "Groente/fruit", "groenten": "Groente/fruit", "fruit": "Groente/fruit", "groente en fruit": "Groente/fruit",
+    "groente & fruit": "Groente/fruit", "groenten en fruit": "Groente/fruit", "aardappelen": "Groente/fruit",
+    "droge waren": "Droog", "graanproducten": "Droog", "ontbijtgranen": "Droog", "houdbaar": "Droog",
+    "broodbeleg": "Beleg", "vleeswaren": "Beleg", "smeerbaar": "Beleg",
+    "olie": "Suiker/meel/olie", "vetten": "Suiker/meel/olie", "bakproducten": "Suiker/meel/olie",
+    "specerijen": "Kruiden", "saus": "Sauzen",
+}
+
+
+def categorie_norm(cat: object, standaard: str = "") -> str:
+    """Vaste categorie voor een (vrije) spelling; onbekend -> standaard."""
+    c = " ".join(str(cat or "").strip().split())
+    if not c:
+        return standaard
+    for vast in CATEGORIEEN:
+        if c.lower() == vast.lower():
+            return vast
+    return _CATEGORIE_SYNONIEMEN.get(c.lower(), standaard)
+
+
 def norm_naam(naam: str) -> str:
     return " ".join((naam or "").lower().strip().split())
 
