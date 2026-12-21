@@ -752,8 +752,10 @@ def maak_basis(naam: str, categorie: str, macro: Dict[str, float], bron: str, su
 
 
 def maak_variant(basis_id: int, naam: str, merk: str, winkel: str, gewicht_g: float, macro: Dict[str, float],
-                 bron: str, ean: str = "", artikelcode: str = "", ai_door: str = "nuc") -> Dict[str, Any]:
-    """Nieuwe variant, of hergebruik een bijna gelijke variant (zelfde basis, merk en winkel)."""
+                 bron: str, ean: str = "", artikelcode: str = "", ai_door: str = "nuc",
+                 categorie: str = "") -> Dict[str, Any]:
+    """Nieuwe variant, of hergebruik een bijna gelijke variant (zelfde basis, merk en winkel).
+    0.5.41: een nieuwe variant krijgt [categorie], anders die van het basisproduct (niet meer stil 'Droog')."""
     with get_conn() as conn:
         kandidaten = [_rij(r) for r in conn.execute(
             "SELECT * FROM producten WHERE niveau='variant' AND basis_id=? AND lower(merk)=lower(?) AND lower(winkel)=lower(?)",
@@ -765,12 +767,14 @@ def maak_variant(basis_id: int, naam: str, merk: str, winkel: str, gewicht_g: fl
     ai: Dict[str, str] = {} if bron == "hand" else {"merk": ai_door, "basis": ai_door}
     if bron == "ai_nuc":
         ai["n"] = "nuc"
+    basis = product(basis_id) or {}
+    cat = categorie_norm(categorie, "") or categorie_norm(basis.get("categorie"), "") or "Droog"
     with get_conn() as conn:
         cur = conn.execute(
-            """INSERT INTO producten (niveau, basis_id, naam, naam_norm, merk, winkel, gewicht_g,
+            """INSERT INTO producten (niveau, basis_id, naam, naam_norm, merk, winkel, categorie, gewicht_g,
                    kcal, eiwit, kh, suiker, vet, verzadigd, vezel, zout, bron, ai_velden, ean, artikelcode, bijgewerkt)
-               VALUES ('variant', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (basis_id, _titel(naam), norm_naam(naam), merk or "", winkel or "", float(gewicht_g or 0),
+               VALUES ('variant', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (basis_id, _titel(naam), norm_naam(naam), merk or "", winkel or "", cat, float(gewicht_g or 0),
              *[float(macro.get(k) or 0) for k in MACRO_KEYS], bron, json.dumps(ai), ean or "", artikelcode or "", _nu()),
         )
         pid = cur.lastrowid
@@ -813,7 +817,7 @@ def zet_off_info(product_id: Optional[int], ean: str = "", meta: Optional[Dict[s
     """0.5.33: na een Open Food Facts-match of -controle de barcode en metadata bij de variant bewaren.
     De EAN alleen als het veld nog leeg is en geen ander product hem al heeft. Nutri-Score, ingrediënten en
     (0.5.39) NOVA-groep, allergenen, additieven, keurmerken en Green-Score zijn alleen metadata; ze tellen nergens mee.
-    0.5.39: is de metadata eerder van de winkelsite gehaald (off_meta.meta_bron = "winkel"), dan vult OFF alleen
+    0.5.39: is de metadata eerder van de winkelsite gehaald (off_meta.meta_bron = "winkel", of 0.5.41 "definitie"), dan vult OFF alleen
     lege velden aan en overschrijft het niets (zelfde rangorde als bij de voedingswaarden: winkel gaat voor)."""
     p = product(product_id) if product_id else None
     if not p or p["niveau"] != "variant":
@@ -828,7 +832,7 @@ def zet_off_info(product_id: Optional[int], ean: str = "", meta: Optional[Dict[s
     meta = {k: v for k, v in (meta or {}).items() if k in OFF_INFO_VELDEN}
     schoon, _ = schoon_metavelden(meta)
     oud_meta = dict(p.get("off_meta") or {})
-    winkel_eerst = oud_meta.get("meta_bron") == "winkel"
+    winkel_eerst = oud_meta.get("meta_bron") in META_BRON_BESCHERMD  # 0.5.41: ook "definitie"
     nieuw_meta = dict(oud_meta)
     for k, v in schoon.items():
         if k == "meta_url" or v in (None, "", []):
@@ -923,7 +927,8 @@ def leer_nieuw_uit_bon(g: Dict[str, Any], winkel: str, categorie: str, gewicht_g
         merk = merk if merk else ("Huismerk" if merk_det else "")
     else:
         v_winkel = ""  # A-merk: alle winkels
-    variant = maak_variant(basis["id"], naam_voluit, merk, v_winkel, gewicht_g / max(1, aantal), macro, bron, ean=ean)
+    variant = maak_variant(basis["id"], naam_voluit, merk, v_winkel, gewicht_g / max(1, aantal), macro, bron, ean=ean,
+                           categorie=categorie)  # 0.5.41
     koppel_bonnaam(variant["id"], winkel, omschr or naam_voluit)
     return variant
 
@@ -933,6 +938,8 @@ META_LIJST_MAX = 30     # 0.5.39: max. aantal allergenen/additieven/keurmerken
 META_ITEM_MAX = 60      # ... en tekens per item
 META_URL_MAX = 300
 GREEN_SCORES = ("a-plus", "a", "b", "c", "d", "e", "f")  # Green-Score (OFF, voorheen Eco-Score)
+META_BRONNEN = ("winkel", "off", "definitie")  # 0.5.41: definitie = per definitie onbewerkt vers (bijv. NOVA 1)
+META_BRON_BESCHERMD = ("winkel", "definitie")  # OFF vult dan alleen lege velden aan
 OFF_META_KEYS = ("allergenen", "additieven", "keurmerken", "green_score", "meta_bron", "meta_url")  # in off_meta (JSON)
 OFF_INFO_VELDEN = ("nutriscore", "ingredienten", "nova_groep", "allergenen", "additieven", "keurmerken",
                    "green_score", "meta_url")  # wat zet_off_info van Open Food Facts overneemt
@@ -955,7 +962,7 @@ def _meta_lijst(waarde: Any) -> Optional[List[str]]:
 def schoon_metavelden(velden: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
     """0.5.37: Nutri-Score (a-e, kleine letter; leeg = wissen) en ingrediënten (ingekort tot 500 tekens) controleren.
     0.5.39: ook nova_groep (1-4; leeg/null = wissen), allergenen/additieven/keurmerken (lijsten), green_score
-    (a-plus, a-f; leeg = wissen), meta_bron (winkel/off) en meta_bron_url (wordt meta_url).
+    (a-plus, a-f; leeg = wissen), meta_bron (winkel/off; 0.5.41 ook definitie) en meta_bron_url (wordt meta_url).
     Geeft (velden, genegeerd): een ongeldige waarde valt weg en staat in genegeerd, zodat de brievenbus het kan melden."""
     uit = dict(velden)
     genegeerd: List[str] = []
@@ -1000,11 +1007,11 @@ def schoon_metavelden(velden: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]
             genegeerd.append(f"green_score '{velden['green_score']}' (alleen a-plus, a-f)")
     if "meta_bron" in uit:
         mb = str(uit["meta_bron"] or "").strip().lower()
-        if mb in ("winkel", "off"):
+        if mb in META_BRONNEN:
             uit["meta_bron"] = mb
         else:
             uit.pop("meta_bron")
-            genegeerd.append(f"meta_bron '{velden['meta_bron']}' (alleen winkel of off)")
+            genegeerd.append(f"meta_bron '{velden['meta_bron']}' (alleen winkel, off of definitie)")
     if "meta_bron_url" in uit:
         url = str(uit.pop("meta_bron_url") or "").strip()
         if url == "" or url.startswith(("https://", "http://")):
