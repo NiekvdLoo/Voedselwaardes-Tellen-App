@@ -25,6 +25,7 @@ def schone_db(monkeypatch):
     geheugen.init_geheugen()
     db.set_instelling("deel_sleutel", SLEUTEL)
     db.set_instelling("leren_vanaf", "2000-01-01")  # testdata ligt rond vandaag
+    db.set_instelling("parallel_vanaf", "2999-01-01")  # 0.5.44: bestaande tests rekenen met de wachtrij; test_0544 zet hem zelf
     # geen verwerking of HA-push tijdens de tests
     monkeypatch.setattr(main, "voeg_toe_aan_wachtrij", lambda bon_id: None)
     monkeypatch.setattr(main, "trigger_push", lambda: None)

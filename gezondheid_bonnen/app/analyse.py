@@ -19,7 +19,7 @@ from . import avondeten
 from .db import get_conn
 from .duur import (
     MACROS, _laad_regels_met_bon, _leren_vanaf, _parse_datum, bedekte_dagen, dagen_uitleg, effectief_deel, geleerde_duren,
-    voorraad,
+    gegeten_dagen, parallel_vanaf, plan_start, voorraad,
 )
 
 WEKEN = 8                 # zoveel ISO-weken terug, de huidige week meegeteld
@@ -195,18 +195,21 @@ def maak(vandaag: Optional[date] = None) -> Dict[str, Any]:
             "versie": _versie(),
             "standaard_deel_pct": standaard_deel,
             "leren_vanaf": _leren_vanaf().isoformat() if _leren_vanaf() else "",
+            "parallel_vanaf": parallel_vanaf().isoformat() if parallel_vanaf() else "",
             "van": van.isoformat(), "tot": vandaag.isoformat(), "weken": WEKEN, "top_regels": TOP_REGELS,
             "uitleg": "Read-only. per_dag en per_week = jouw deel, zoals de app nu rekent (oude dagen kunnen "
                       "verschuiven door nieuwe aankopen, duur of verplaatsingen). kcal_gok = uit oranje regels. In regels "
                       "ontbreken _start, start_vast, overslaan, pauze_op, ingevroren_op en reden als ze leeg zijn. "
                       "nova_aandeel_kcal en nutriscore_aandeel_kcal = % van de kcal per NOVA-groep (1-4) of Nutri-Score "
-                      "(a-e) van het product (anders van het basisproduct); onbekend = niet ingevuld.",
+                      "(a-e) van het product (anders van het basisproduct); onbekend = niet ingevuld. Vanaf parallel_vanaf lopen "
+                      "aankopen parallel vanaf de bondatum; productgroepen.actief_tegelijk = verschillende aankoopdagen "
+                      "die nu tegelijk openstaan, stapel_hint = 3 of meer (duur staat waarschijnlijk te lang).",
         },
         "per_dag": [{"datum": d.isoformat(), **_macros(per_dag[d]), "kcal_gok": _r(per_dag[d]["kcal_gok"], 0),
                      "kcal_maaltijd": _r(per_dag[d]["kcal_maaltijd"], 0), "kcal_bon": _r(per_dag[d]["kcal_bon"], 0)}
                     for d in dagen_lijst],
         "per_week": per_week,
-        "productgroepen": _productgroepen(rijen, duren),
+        "productgroepen": _productgroepen(rijen, duren, vandaag),
         "regels": regels,
         "nog_te_plannen": avondeten.gepauzeerd(vandaag),
         "kwaliteit": {
@@ -240,9 +243,30 @@ def _versie() -> str:
         return ""
 
 
-def _productgroepen(rijen: List[Dict[str, Any]], duren: Dict[int, int]) -> List[Dict[str, Any]]:
+STAPEL_HINT_VANAF = 3  # 0.5.44: zoveel verschillende aankoopdagen tegelijk open = duur staat waarschijnlijk te lang
+
+
+def _actief_tegelijk(rijen: List[Dict[str, Any]], duren: Dict[int, int], vandaag: date) -> Dict[str, int]:
+    """0.5.44: per productgroep (kleine letters) het aantal verschillende aankoopdagen met een regel die vandaag
+    openstaat (begonnen en nog niet op). Aankoopdagen, geen regels: een 2+1-aanbieding telt als één."""
+    open_dagen: Dict[str, set] = {}
+    for r in rijen:
+        naam = str(r.get("productgroep") or "").strip().lower()
+        if not naam or r.get("uit") or r.get("hand_toegevoegd"):
+            continue
+        dagen = duren.get(r["id"], 7)
+        start = plan_start(r)
+        if not start or start > vandaag or dagen <= 0 or gegeten_dagen(r, dagen, vandaag) >= dagen:
+            continue
+        open_dagen.setdefault(naam, set()).add(str(r.get("datum") or "")[:10])
+    return {k: len(v) for k, v in open_dagen.items()}
+
+
+def _productgroepen(rijen: List[Dict[str, Any]], duren: Dict[int, int],
+                    vandaag: Optional[date] = None) -> List[Dict[str, Any]]:
     """Per productgroep: geleerd verbruik, metingen en spreiding, de laatste aankoop met zijn duur en de houdbaarheid."""
     geleerd = geleerde_duren(rijen)
+    actief = _actief_tegelijk(rijen, duren, vandaag or date.today())
     groepen: Dict[str, Dict[str, Any]] = {}
     for r in rijen:
         naam = str(r.get("productgroep") or "").strip()
@@ -263,6 +287,8 @@ def _productgroepen(rijen: List[Dict[str, Any]], duren: Dict[int, int]) -> List[
             "laatste_duur": duren.get(r["id"], 7), "duur_bron": info.get("bron") or ("eigen" if r.get("dagen") else "standaard"),
             "verbruik_g_dag": info.get("verbruik_g_dag"), "metingen": int(info.get("metingen") or 0),
             "spreiding": info.get("spreiding"), "houdbaar_dagen": r.get("houdbaar_dagen"),
+            "actief_tegelijk": actief.get(g["productgroep"].lower(), 0),
+            "stapel_hint": actief.get(g["productgroep"].lower(), 0) >= STAPEL_HINT_VANAF,
         })
     uit.sort(key=lambda x: (x["productgroep"].lower()))
     return uit

@@ -72,7 +72,9 @@ def maak(vandaag: date) -> Dict[str, Any]:
     gem_eiwit = sum(d["eiwit"] for d in week) / 7
     gelogd = _gelogd_vandaag(vandaag)
     vragen = voorraadvragen.kies(vandaag, rijen, duren, standaard_deel=deel)
-    bijna_op = [p["naam"] for p in voorraad(vandaag, rijen, duren, deel)["producten"] if p["dagen_over"] <= 1 and not p.get("ingevroren")][:3]
+    # 0.5.44: per productgroep naar de verste einddatum, zodat een oude pot naast een nieuwe niet "bijna op" is
+    bijna_op = [p["naam"] for p in voorraad(vandaag, rijen, duren, deel)["producten"]
+                if p.get("groep_dagen_over", p["dagen_over"]) <= 1 and not p.get("ingevroren")][:3]
 
     zinnen: List[str] = []
     kcal, eiwit = round(vandaag_in["kcal"]), round(vandaag_in["eiwit"])
