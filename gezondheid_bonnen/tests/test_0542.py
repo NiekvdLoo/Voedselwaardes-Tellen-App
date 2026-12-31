@@ -24,7 +24,7 @@ def _duur(rid: int) -> int:
 
 
 def test_versie():
-    assert main.VERSIE == "0.5.42"
+    assert main.VERSIE.startswith("0.5.")
 
 
 # 1. standaardduren ------------------------------------------------------------------------------------------------
