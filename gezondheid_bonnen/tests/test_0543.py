@@ -30,7 +30,7 @@ def _geleerd():
 
 
 def test_versie():
-    assert main.VERSIE == "0.5.43"
+    assert main.VERSIE.startswith("0.5.")
 
 
 # 1. bewijslast voor korte geleerde duren ------------------------------------------------------------------------

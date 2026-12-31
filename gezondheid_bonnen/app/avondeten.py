@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional
 from .db import get_conn
 from .duur import (
     VERSE_MAX, _laad_regels_met_bon, _parse_datum, bedekte_dagen, dag_index, effectief_deel, in_vriezer, overslaan_set,
-    pauze_vanaf, plan_start,
+    is_parallel, parallel_vanaf, pauze_vanaf, plan_start,
 )
 
 AVOND_CATS = ("Vlees", "Vis", "Maaltijd")
@@ -84,9 +84,12 @@ def _bevries(rijen: List[Dict[str, Any]], r: Dict[str, Any], voor: date) -> None
     groep = str(r.get("productgroep") or "").strip().lower()
     if not groep:
         return
+    pv = parallel_vanaf()
     for x in rijen:
         if x["id"] == r["id"] or x.get("start_vast") or str(x.get("productgroep") or "").strip().lower() != groep:
             continue
+        if is_parallel(x, pv):
+            continue  # 0.5.44: parallelle aankopen wachten niet op deze regel; niets vast te zetten
         begin, gekocht = plan_start(x), _parse_datum(x.get("datum") or "")
         if begin and gekocht and begin < voor and gekocht >= (_parse_datum(r.get("datum") or "") or gekocht):
             _schrijf(x["id"], start_vast=begin.isoformat())

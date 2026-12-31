@@ -215,7 +215,8 @@ def kies(vandaag: date, rijen: List[Dict[str, Any]], duren: Dict[int, int], aant
 
 
 def werkelijke_dagen(r: Dict[str, Any], vandaag: date) -> int:
-    """Duur van deze aankoop als hij vandaag op is."""
+    """Duur van deze aankoop als hij vandaag op is. Vanaf parallel_vanaf (0.5.44) is _start leeg (tenzij jij hem
+    verplaatste), dus telt vanaf de bondatum."""
     start = _parse_datum(r.get("_start") or r.get("datum") or "") or vandaag
     return max(1, (vandaag - start).days)
 

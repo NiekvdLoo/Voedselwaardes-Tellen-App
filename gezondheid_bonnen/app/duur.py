@@ -190,6 +190,28 @@ def pas_bewaren_toe(r: Dict[str, Any], dagen: int, vandaag: Optional[date] = Non
     return dagen
 
 
+# 0.5.44: parallel vanaf de bondatum. Aankopen vanaf deze datum wachten niet meer op elkaar binnen een productgroep:
+# - eigen (vastgezette) en standaardduren lopen volledig parallel vanaf de bondatum en duwen niets op;
+# - een geleerde duur begint ook op de bondatum, maar loopt er in de groep nog geleerde voorraad, dan rekt hij uit
+#   tot het einde dat de wachtrij zou geven (hooguit MAX_DOORSCHUIVEN dagen extra), zodat hamsteren geen piek geeft.
+# Aankopen van vóór deze datum houden de oude wachtrij, zodat oudere weken en snapshots niet verschuiven.
+PARALLEL_VANAF_STANDAARD = "2026-12-14"
+
+
+def parallel_vanaf() -> Optional[date]:
+    try:
+        return _parse_datum(get_instelling("parallel_vanaf", PARALLEL_VANAF_STANDAARD) or PARALLEL_VANAF_STANDAARD)
+    except Exception:
+        return _parse_datum(PARALLEL_VANAF_STANDAARD)
+
+
+def is_parallel(r: Dict[str, Any], vanaf: Optional[date] = None) -> bool:
+    """0.5.44: loopt deze aankoop parallel (bondatum op of na parallel_vanaf)?"""
+    dt = _parse_datum(r.get("datum") or "")
+    pv = vanaf if vanaf is not None else parallel_vanaf()
+    return bool(dt and pv and dt >= pv)
+
+
 def _leren_vanaf() -> Optional[date]:
     try:
         return _parse_datum(get_instelling("leren_vanaf", LEREN_VANAF_STANDAARD) or LEREN_VANAF_STANDAARD)
@@ -295,7 +317,8 @@ def _is_vast(r: Dict[str, Any]) -> bool:
     return bool(r.get("dagen_vast")) and int(r.get("dagen") or 0) > 0
 
 
-def geleerde_duren(rijen: List[Dict[str, Any]], vanaf: Optional[date] = None) -> Dict[int, Dict[str, Any]]:
+def geleerde_duren(rijen: List[Dict[str, Any]], vanaf: Optional[date] = None,
+                   parallel: Optional[date] = None) -> Dict[int, Dict[str, Any]]:
     """Verbruik per productgroep leren uit het aankoopritme, als lopend gemiddelde (0.5.25).
 
     Per productgroep (vanaf de startdatum, alleen boodschappen, niet 'niet voor mij'):
@@ -304,7 +327,9 @@ def geleerde_duren(rijen: List[Dict[str, Any]], vanaf: Optional[date] = None) ->
       of 15 % als het meer dan 2x afwijkt (bijv. alvast gekocht); een door jou vastgezette duur telt als meetpunt
       (sinds 0.5.31 ook met 15 % als hij meer dan 2x afwijkt);
     - elke aankoop gaat mee: gram / huidig verbruik per dag; jouw vastgezette duur gaat altijd voor;
-    - voorraad: is de vorige aankoop nog niet op, dan begint de volgende pas als die op is.
+    - voorraad: is de vorige aankoop nog niet op, dan begint de volgende pas als die op is (tot parallel_vanaf);
+      vanaf parallel_vanaf begint elke aankoop op de bondatum en rekt een geleerde duur uit tot het wachtrij-einde,
+      en duwen vastgezette regels niets meer op (0.5.44);
     - een pauze langer dan 3x de verwachte duur telt niet als meetpunt (0.5.32);
     - de eerste aankoop begint met de standaardduur meegeschaald naar het gewicht (0.5.32).
     - een geleerde duur zakt niet onder ondergrens_geleerd: houdbaar 5 dagen (of de kortere standaard), vers 4 dagen, vers korter
@@ -314,6 +339,7 @@ def geleerde_duren(rijen: List[Dict[str, Any]], vanaf: Optional[date] = None) ->
     Geeft {regel_id: {"dagen", "bron", "uitleg", "start"}}.
     """
     vanaf = vanaf if vanaf is not None else _leren_vanaf()
+    pv = parallel if parallel is not None else parallel_vanaf()
     groepen: Dict[str, List[Tuple[date, Dict[str, Any]]]] = {}
     for r in rijen:
         pg = str(r.get("productgroep") or "").strip()
@@ -380,6 +406,31 @@ def geleerde_duren(rijen: List[Dict[str, Any]], vanaf: Optional[date] = None) ->
                 opgetild = dagen_auto < vloer
                 dagen_auto = max(dagen_auto, vloer)
             eigen = {r["id"]: int(r["dagen"]) for r in vaste}
+            if pv and d >= pv:
+                # 0.5.44: parallel vanaf de bondatum; vaste regels lopen los en duwen niets op
+                if not gewone:
+                    continue
+                dagen_g = dagen_auto
+                if eind_vorige and eind_vorige > d:
+                    # nog geleerde voorraad in de groep: uitrekken tot het wachtrij-einde (hooguit één eigen duur, max 60)
+                    q_start = min(eind_vorige, d + timedelta(days=min(MAX_DOORSCHUIVEN, dagen_auto)))
+                    if eind_echt and eind_echt > eind_vorige and eind_echt > d:
+                        q_start = max(q_start, eind_echt)  # door jou verplaatst: tot daarna
+                    dagen_g = (q_start - d).days + dagen_auto
+                eind_vorige = d + timedelta(days=dagen_g)
+                eind_echt = max([eind_vorige] + [e for e in (werkelijk_einde(r, dagen_g) for r in gewone) if e])
+                for r in gewone:
+                    uitleg = (f"geleerd uit {len(data)} aankopen van {naam}: je gebruikt ongeveer "
+                              f"{round(verbruik)} g per dag")
+                    if opgetild:
+                        uitleg += f"; minstens {_dag_tekst(vloer)} (te weinig bewijs voor korter)"
+                    if dagen_g > dagen_auto:
+                        uitleg += (f"; telt meteen mee en loopt samen met de vorige aankoop door tot "
+                                   f"{eind_vorige.strftime('%d-%m')}")
+                    uitkomst[r["id"]] = {"dagen": dagen_g, "bron": "geleerd", "uitleg": uitleg, "start": None,
+                                         "metingen": len(gemeten), "spreiding": _spreiding(gemeten),
+                                         "verbruik_g_dag": round(verbruik, 1)}
+                continue
             dagen = max(list(eigen.values()) + ([dagen_auto] if gewone else []))  # deze voorraad samen
             start = d
             if eind_vorige and eind_vorige > d:
@@ -419,6 +470,7 @@ def dagen_uitleg(rijen: List[Dict[str, Any]]) -> Dict[int, Dict[str, Any]]:
     vanaf = _leren_vanaf()
     geleerd = geleerde_duren(rijen, vanaf)
     duren = effectieve_dagen_map(rijen, geleerd)
+    samen = {r["id"]: len(lijst) for lijst in _stapels_per_product(rijen, geleerd) for r in lijst}  # 0.5.44
     uit: Dict[int, Dict[str, Any]] = {}
     for r in rijen:
         rid = r["id"]
@@ -442,6 +494,8 @@ def dagen_uitleg(rijen: List[Dict[str, Any]]) -> Dict[int, Dict[str, Any]]:
                         "wordt gemeten zodra je deze productgroep opnieuw koopt" if meetbaar
                         else f"standaard voor {r.get('categorie') or 'deze categorie'}"}
         uit[rid]["dagen"] = duren.get(rid, 7)
+        if rid in samen:
+            uit[rid]["uitleg"] += f"; samen met {samen[rid] - 1} andere regel(s) van dit product op deze bon"
         if not r.get("dagen_vast") and not r.get("hand_toegevoegd"):
             if r.get("ingevroren_op"):
                 uit[rid]["uitleg"] += (f"; ingevroren op {r['ingevroren_op']}, de klok staat "
@@ -468,8 +522,38 @@ def effectieve_dagen_map(rijen: List[Dict[str, Any]], geleerd: Optional[Dict[int
             result[rid] = verse.get(rid, VERSE_MAX[r["categorie"]])
         else:
             result[rid] = standaardduur(r["categorie"], float(r.get("gewicht_g") or 0))
-        result[rid] = pas_bewaren_toe(r, result[rid])
+    _voeg_samen_per_product(rijen, geleerd, result)
+    for r in rijen:
+        result[r["id"]] = pas_bewaren_toe(r, result[r["id"]])
     return result
+
+
+def _stapels_per_product(rijen: List[Dict[str, Any]], geleerd: Dict[int, Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
+    """0.5.44: groepjes van 2+ parallelle, niet-geleerde regels met hetzelfde product_id op dezelfde bondatum."""
+    pv = parallel_vanaf()
+    stapels: Dict[Tuple[Any, str], List[Dict[str, Any]]] = {}
+    for r in rijen:
+        g = geleerd.get(r["id"])
+        if ((g and g.get("bron") == "geleerd") or r.get("hand_toegevoegd") or r.get("uit") or not r.get("product_id")
+                or not is_parallel(r, pv)):
+            continue
+        stapels.setdefault((r["product_id"], str(r.get("datum") or "")[:10]), []).append(r)
+    return [lijst for lijst in stapels.values() if len(lijst) >= 2]
+
+
+def _voeg_samen_per_product(rijen: List[Dict[str, Any]], geleerd: Dict[int, Dict[str, Any]],
+                            result: Dict[int, int]) -> None:
+    """0.5.44: eigen en standaardduren lopen parallel vanaf de bondatum. Meerdere regels van hetzelfde product
+    (product_id) op dezelfde bondatum zijn één aankoop (bijv. 2+1 gratis): elke regel krijgt de som van hun duren,
+    zodat ze samen even lang meegaan in plaats van samen een 3x-piek te geven. Alleen per product_id, nooit over
+    verschillende producten van dezelfde productgroep. Geleerde regels voegen al per productgroep en dag samen."""
+    for lijst in _stapels_per_product(rijen, geleerd):
+        samen = sum(result[r["id"]] for r in lijst)
+        if not any(r.get("dagen") for r in lijst):
+            # alleen standaardduren: binnen de grens van de categorie
+            samen = min(samen, LEREN_MAX_VERS if lijst[0].get("categorie") in VERSE_MAX else LEREN_MAX_HOUDBAAR)
+        for r in lijst:
+            result[r["id"]] = int(samen)
 
 
 def effectief_deel(r: Dict[str, Any], standaard_deel: float) -> float:
@@ -567,9 +651,13 @@ def voorraad(
     Jouw deel 0 % telt nooit mee (0.5.33), zodat voorraad-kcal en dagen_genoeg alleen over jouw deel gaan.
     Per product (0.5.43) ook startdatum (eerste dag die meetelt, na doorschuiven of jouw verplaatsing),
     dagen_in_voorraad (dagen sinds de bondatum) en duur_dagen (de effectieve duur).
+    0.5.44: groep_dagen_over = dagen tot de verste einddatum van alle open aankopen van dezelfde productgroep
+    (zonder groep: hetzelfde product), zodat een bijna lege oude pot niet "bijna op" is als er al een nieuwe loopt.
     """
     som = {k: 0.0 for k in VOORRAAD_MACROS}
     producten: List[Dict[str, Any]] = []
+    sleutels: List[str] = []
+    groep_rest: Dict[str, int] = {}
     for r in rijen:
         if r["uit"] or r.get("hand_toegevoegd"):
             continue
@@ -590,6 +678,11 @@ def voorraad(
         factor = (r["gewicht_g"] / 100.0) * deel * over / dagen
         for k in som:
             som[k] += (r.get(k) or 0.0) * factor
+        gedekt = bedekte_dagen(r, dagen)
+        tot_einde = max(over, (gedekt[-1] - vandaag).days if gedekt else 0)
+        sleutel = groep_sleutel(r)
+        sleutels.append(sleutel)
+        groep_rest[sleutel] = max(groep_rest.get(sleutel, 0), tot_einde)
         producten.append({
             "naam": r.get("naam") or "",
             "dagen_over": over,
@@ -600,11 +693,21 @@ def voorraad(
             "dagen_in_voorraad": max(0, (vandaag - gekocht).days),
             "duur_dagen": int(dagen),
         })
+    for p, sleutel in zip(producten, sleutels):
+        p["groep_dagen_over"] = groep_rest[sleutel]  # 0.5.44
     producten.sort(key=lambda p: p["kcal"], reverse=True)
     return {
         "resterend": {k: round(v, 1) for k, v in som.items()},
         "producten": producten,
     }
+
+
+def groep_sleutel(r: Dict[str, Any]) -> str:
+    """0.5.44: waar een regel bij hoort voor "bijna op" en de stapel-hint: productgroep, anders product, anders zichzelf."""
+    pg = str(r.get("productgroep") or "").strip().lower()
+    if pg:
+        return "g:" + pg
+    return f"p:{r['product_id']}" if r.get("product_id") else f"r:{r['id']}"
 
 
 def weekoverzicht(van: date) -> Dict[str, Any]:
