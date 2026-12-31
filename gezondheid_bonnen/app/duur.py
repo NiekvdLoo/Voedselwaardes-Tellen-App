@@ -249,6 +249,52 @@ def _spreiding(waarden: List[float]) -> Optional[float]:
     return round(var ** 0.5 / gem, 3)
 
 
+# 0.5.43: bewijslast voor korte geleerde duren. Een kort aankoopinterval (dubbele aankoop, een kleine bijkoop naast
+# een grote verpakking) liet "geleerd" soms naar 2 dagen schieten. Daarom een onderbouwde ondergrens:
+# - Maaltijd: geen grens; een vastgezette (eigen) duur gaat altijd voor;
+# - houdbare categorieën: nooit korter dan VLOER_HOUDBAAR (een kort interval is daar vrijwel altijd voorraadvorming),
+#   of de standaard van de categorie als die korter is (Snack 3, Kruidenmix 1);
+# - verse categorieën: zachte vloer VLOER_VERS; korter (tot VLOER_VERS_BEWEZEN) alleen bij een herhaald patroon:
+#   minstens BEWIJS_MIN_METINGEN gemeten duren (van de laatste BEWIJS_VENSTER) met een mediaan van hoogstens
+#   BEWIJS_MAX_MEDIAAN dagen, en de aankoop zelf is geen afwijkend kleine bijkoop (minder dan BIJKOOP_FACTOR x
+#   de mediane hoeveelheid van de groep).
+VLOER_HOUDBAAR = 5
+VLOER_VERS = 4
+VLOER_VERS_BEWEZEN = 2
+BEWIJS_MIN_METINGEN = 3
+BEWIJS_VENSTER = 6
+BEWIJS_MAX_MEDIAAN = 3
+BIJKOOP_FACTOR = 0.5
+
+
+def _mediaan(waarden: List[float]) -> float:
+    w = sorted(waarden)
+    n = len(w)
+    return float(w[n // 2]) if n % 2 else (w[n // 2 - 1] + w[n // 2]) / 2.0
+
+
+def ondergrens_geleerd(categorieen: List[str], gemeten: List[float], gram: float, gram_groep: List[float]) -> int:
+    """0.5.43: kortste geleerde duur die deze aankoop mag krijgen (1 = geen grens).
+
+    [categorieen] van de productgroep, [gemeten] de gemeten duren van de groep (oudste eerst), [gram] de hoeveelheid
+    van deze aankoop(dag) en [gram_groep] die van alle aankoopdagen van de groep."""
+    if not categorieen or all(c == "Maaltijd" for c in categorieen):
+        return 1
+    if not any(c in VERSE_MAX for c in categorieen):
+        # nooit hoger dan de eigen standaard van de categorie: chips (Snack, 3 dagen) en een zakje kruidenmix (1 dag)
+        # mogen hun standaard houden
+        return min(VLOER_HOUDBAAR, max(VASTE_STANDAARDEN.get(c, VLOER_HOUDBAAR) for c in categorieen))
+    recent = gemeten[-BEWIJS_VENSTER:]
+    bewezen = (len(recent) >= BEWIJS_MIN_METINGEN and _mediaan(recent) <= BEWIJS_MAX_MEDIAAN
+               and gram >= BIJKOOP_FACTOR * _mediaan(gram_groep))
+    return VLOER_VERS_BEWEZEN if bewezen else VLOER_VERS
+
+
+def _is_vast(r: Dict[str, Any]) -> bool:
+    """0.5.43: heeft deze regel een door jou vastgezette duur (geldt alleen voor deze regel)?"""
+    return bool(r.get("dagen_vast")) and int(r.get("dagen") or 0) > 0
+
+
 def geleerde_duren(rijen: List[Dict[str, Any]], vanaf: Optional[date] = None) -> Dict[int, Dict[str, Any]]:
     """Verbruik per productgroep leren uit het aankoopritme, als lopend gemiddelde (0.5.25).
 
@@ -261,6 +307,8 @@ def geleerde_duren(rijen: List[Dict[str, Any]], vanaf: Optional[date] = None) ->
     - voorraad: is de vorige aankoop nog niet op, dan begint de volgende pas als die op is.
     - een pauze langer dan 3x de verwachte duur telt niet als meetpunt (0.5.32);
     - de eerste aankoop begint met de standaardduur meegeschaald naar het gewicht (0.5.32).
+    - een geleerde duur zakt niet onder ondergrens_geleerd: houdbaar 5 dagen (of de kortere standaard), vers 4 dagen, vers korter
+      (tot 2 dagen) alleen bij een herhaald kort patroon; Maaltijd zonder grens (0.5.43).
     Meerdere producten van één groep op dezelfde dag tellen als één voorraad. Pas vanaf 2 aankoopdagen.
     Geeft ook het aantal metingen en de spreiding van de gemeten duren (voor de voorraadvragen).
     Geeft {regel_id: {"dagen", "bron", "uitleg", "start"}}.
@@ -287,8 +335,9 @@ def geleerde_duren(rijen: List[Dict[str, Any]], vanaf: Optional[date] = None) ->
         naam = str(items[0][1].get("productgroep")).strip()
         mx = LEREN_MAX_VERS if any(r.get("categorie") in VERSE_MAX for _, r in items) else LEREN_MAX_HOUDBAAR
         gram = {d: sum(float(r.get("gewicht_g") or 0) for r in per_dag[d]) for d in data}
-        vast = {d: max(int(r.get("dagen") or 0) for r in per_dag[d] if r.get("dagen_vast"))
-                for d in data if any(r.get("dagen_vast") and r.get("dagen") for r in per_dag[d])}
+        # 0.5.43: een vastgezette duur geldt per regel. Alleen een aankoopdag waarop álle regels van de groep een
+        # vaste duur hebben, is een meetpunt "van jou"; een dag met ook gewone regels wordt gewoon gemeten.
+        vast = {d: max(int(r["dagen"]) for r in per_dag[d]) for d in data if all(_is_vast(r) for r in per_dag[d])}
 
         # 1. verbruik per dag als lopend gemiddelde
         verbruik = gram[data[0]] / max(1, vast.get(data[0]) or _startduur(per_dag[data[0]]))
@@ -316,10 +365,22 @@ def geleerde_duren(rijen: List[Dict[str, Any]], vanaf: Optional[date] = None) ->
         # 2. duur per aankoop en doorschuivende voorraad
         # 0.5.36: einde van de vorige aankoop zoals hij echt meetelt: na doorschuiven of overslaan later; bij een
         # pauze de dag na de geblokkeerde dag, zodat de volgende aankoop niet in het gat schuift waar je iets anders at.
+        categorieen = sorted({str(r.get("categorie") or "") for _, r in items})
+        gram_groep = list(gram.values())
         eind_vorige: Optional[date] = None
         eind_echt: Optional[date] = None  # 0.5.36: na jouw verplaatsing (gelijk aan eind_vorige als er niets verplaatst is)
         for d in data:
-            dagen = vast.get(d) or int(max(1, min(round(gram[d] / verbruik), mx)))
+            vaste = [r for r in per_dag[d] if _is_vast(r)]
+            gewone = [r for r in per_dag[d] if not _is_vast(r)]
+            dagen_auto, vloer, opgetild = 0, 1, False
+            if gewone:
+                gram_auto = sum(float(r.get("gewicht_g") or 0) for r in gewone)
+                dagen_auto = int(max(1, min(round(gram_auto / verbruik), mx)))
+                vloer = min(mx, ondergrens_geleerd(categorieen, gemeten, gram_auto, gram_groep))
+                opgetild = dagen_auto < vloer
+                dagen_auto = max(dagen_auto, vloer)
+            eigen = {r["id"]: int(r["dagen"]) for r in vaste}
+            dagen = max(list(eigen.values()) + ([dagen_auto] if gewone else []))  # deze voorraad samen
             start = d
             if eind_vorige and eind_vorige > d:
                 # hooguit één eigen duur (en max 60 dagen) doorschuiven, zodat een verkeerde schatting niet blijft oplopen
@@ -328,30 +389,28 @@ def geleerde_duren(rijen: List[Dict[str, Any]], vanaf: Optional[date] = None) ->
                 # door jou verplaatst: de volgende begint pas daarna (die grens geldt niet voor jouw eigen keuze)
                 start = max(start, eind_echt)
             eind_vorige = start + timedelta(days=dagen)
-            eind_echt = max([eind_vorige] + [e for e in (werkelijk_einde({**r, "_start": start.isoformat()}, dagen)
+            eind_echt = max([eind_vorige] + [e for e in (werkelijk_einde({**r, "_start": start.isoformat()},
+                                                                         eigen.get(r["id"], dagen_auto))
                                                         for r in per_dag[d]) if e])
-            for r in per_dag[d]:
-                if r.get("dagen_vast"):
-                    continue
+            for r in gewone:
                 uitleg = (f"geleerd uit {len(data)} aankopen van {naam}: je gebruikt ongeveer "
                           f"{round(verbruik)} g per dag")
-                if d in vast:
-                    uitleg = "jouw duur voor deze aankoop"
+                if opgetild:
+                    uitleg += f"; minstens {_dag_tekst(vloer)} (te weinig bewijs voor korter)"
                 if start > d:
                     uitleg += f"; begint op {start.strftime('%d-%m')}, als de vorige op is"
-                uitkomst[r["id"]] = {"dagen": dagen, "bron": "eigen" if d in vast else "geleerd", "uitleg": uitleg,
+                uitkomst[r["id"]] = {"dagen": dagen_auto, "bron": "geleerd", "uitleg": uitleg,
                                      "start": start.isoformat() if start > d else None,
                                      "metingen": len(gemeten), "spreiding": _spreiding(gemeten),
                                      "verbruik_g_dag": round(verbruik, 1)}  # 0.5.38: voor analyse.json
-            if d in vast:
-                # vastgezette regels: alleen hun begindatum kan doorschuiven
-                for r in per_dag[d]:
-                    if r.get("dagen_vast") and start > d:
-                        uitkomst[r["id"]] = {"dagen": dagen, "bron": "eigen",
-                                             "uitleg": f"door jou vastgezet; begint op {start.strftime('%d-%m')}, als de vorige op is",
-                                             "start": start.isoformat(),
-                                             "metingen": len(gemeten), "spreiding": _spreiding(gemeten),
-                                             "verbruik_g_dag": round(verbruik, 1)}
+            if start > d:
+                # vastgezette regels houden hun eigen duur; alleen hun begindatum kan doorschuiven
+                for r in vaste:
+                    uitkomst[r["id"]] = {"dagen": eigen[r["id"]], "bron": "eigen",
+                                         "uitleg": f"door jou vastgezet; begint op {start.strftime('%d-%m')}, als de vorige op is",
+                                         "start": start.isoformat(),
+                                         "metingen": len(gemeten), "spreiding": _spreiding(gemeten),
+                                         "verbruik_g_dag": round(verbruik, 1)}
     return uitkomst
 
 
@@ -506,6 +565,8 @@ def voorraad(
     gegeten. Doorgeschoven voorraad (start na vandaag) telt volledig mee.
     Met de hand toegevoegde regels zijn al gegeten en tellen niet mee.
     Jouw deel 0 % telt nooit mee (0.5.33), zodat voorraad-kcal en dagen_genoeg alleen over jouw deel gaan.
+    Per product (0.5.43) ook startdatum (eerste dag die meetelt, na doorschuiven of jouw verplaatsing),
+    dagen_in_voorraad (dagen sinds de bondatum) en duur_dagen (de effectieve duur).
     """
     som = {k: 0.0 for k in VOORRAAD_MACROS}
     producten: List[Dict[str, Any]] = []
@@ -534,6 +595,10 @@ def voorraad(
             "dagen_over": over,
             "kcal": round((r.get("kcal") or 0.0) * factor),
             "ingevroren": in_vriezer(r, vandaag),
+            # 0.5.43: context voor de kaart (compact: ISO-datum en gehele getallen)
+            "startdatum": (plan_start(r) or gekocht).isoformat(),
+            "dagen_in_voorraad": max(0, (vandaag - gekocht).days),
+            "duur_dagen": int(dagen),
         })
     producten.sort(key=lambda p: p["kcal"], reverse=True)
     return {

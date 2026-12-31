@@ -67,7 +67,9 @@ UITLEG = (
     '"naam_voluit": "..", "generiek": "..", "aantal": 2, "bedrag": 6.38, "gewicht_per_stuk_g": 1000}}. '
     'Daarna altijd: {"bon_gecontroleerd": {"bon_id": .., "totaal": 40.36, "opmerking": ".."}} (totaal = het bedrag '
     "incl. btw dat op de bon staat; de bon gaat dan van de lijst; optioneel ook \"winkel\" en \"datum\"). "
-    "regels_aanpassen kan ook \"dagen\" zetten (hoe lang een product meegaat), \"deel_pct\" (Niek's deel, 0-100, null = "
+    "regels_aanpassen kan ook \"dagen\" zetten (hoe lang een product meegaat; staat dan vast en gaat voor op de "
+    "geleerde duur, alleen voor die regel; \"dagen_vast\": false laat de duur los zodat hij weer geleerd wordt, "
+    "\"dagen\": null wist hem; het resultaat noemt oude_dagen/nieuwe_dagen en oud_dagen_vast/nieuw_dagen_vast), \"deel_pct\" (Niek's deel, 0-100, null = "
     "standaard) en \"prijs\" (>= 0); het resultaat noemt dan oud_deel_pct/nieuw_deel_pct en oude_prijs/nieuwe_prijs. "
     'Een bonregel verwijderen: {"regels_verwijderen": [{"regel_id": .., "bon_id": .., "naam_bevat": "..", "proefrun": true}]} '
     "(zonder proefrun=false alleen een proef; nooit maaltijdregels of regels van Niek; het resultaat bevat de hele regel). "
@@ -502,10 +504,20 @@ def regels_aanpassen(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 geheugen.verplaats_bonnaam(p["id"], winkel, r["bonnaam"])
         if it.get("aantal"):
             sets["aantal"] = max(1, int(it["aantal"]))
+        wijziging: Dict[str, Any] = {}
         if it.get("dagen"):
             sets["dagen"] = max(1, min(365, int(it["dagen"])))  # hoe lang het meegaat (bijv. een cadeau zonder bon)
+            # 0.5.43: een expliciete duur staat vast (gaat voor op "geleerd"), tenzij "dagen_vast": false erbij staat
+            sets["dagen_vast"] = 0 if it.get("dagen_vast") is False else 1
+        elif "dagen" in it and it["dagen"] is None:
+            sets.update(dagen=None, dagen_vast=0)  # 0.5.43: terug naar standaard/geleerd
+        elif it.get("dagen_vast") is False:
+            sets["dagen_vast"] = 0  # 0.5.43: duur loslaten; de waarde blijft als schatting, geleerd gaat weer voor
+        if "dagen" in sets or "dagen_vast" in sets:
+            wijziging.update(oude_dagen=r.get("dagen"), oud_dagen_vast=bool(r.get("dagen_vast")),
+                             nieuwe_dagen=sets.get("dagen", r.get("dagen")),
+                             nieuw_dagen_vast=bool(sets.get("dagen_vast", r.get("dagen_vast"))))
         # 0.5.42: jouw deel (0-100 %, null = terug naar de standaard) en de prijs (>= 0); ongeldig = melding
-        wijziging: Dict[str, Any] = {}
         if "deel_pct" in it:
             d = it["deel_pct"]
             if d is None:
